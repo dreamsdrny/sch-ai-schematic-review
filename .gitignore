@@ -1,0 +1,23 @@
+bin/
+obj/
+.vs/
+.idea/
+*.user
+*.suo
+*.DotSettings.user
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.venv*/
+*.egg-info/
+dist/
+build/
+TestResults/
+*.xlsx.lock
+*.DSNlck
+workspaces/
+
+# Local design inputs and licensed checklist templates
+circuit schematic/
+Checklist/*.xlsx

@@ -1,0 +1,18 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\SCH-AI.Core\SchAi.Core.csproj" />
+    <ProjectReference Include="..\SCH-AI.Data\SchAi.Data.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Update="Scripts\extract_design.tcl" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

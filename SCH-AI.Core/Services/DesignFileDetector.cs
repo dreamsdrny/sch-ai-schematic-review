@@ -1,0 +1,144 @@
+using System.Text.RegularExpressions;
+using SchAi.Core.Models;
+
+namespace SchAi.Core.Services;
+
+public static partial class DesignFileDetector
+{
+    public static DesignSource Detect(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            throw new ArgumentException("Design file path is required.", nameof(filePath));
+        }
+
+        var fullPath = Path.GetFullPath(filePath);
+        if (!File.Exists(fullPath))
+        {
+            throw new FileNotFoundException("Design file not found.", fullPath);
+        }
+
+        var kind = DetectKind(fullPath);
+        if (kind == DesignFileKind.Dsh && !HasCaptureSignature(fullPath))
+        {
+            throw new NotSupportedException("该 .dsh 文件未识别为 OrCAD Capture 设计数据库。不是所有 .dsh 都属于原理图格式；请在原设计软件中另存为 .dsn，或提供格式说明。原文件不会被修改。");
+        }
+        var resolvedDsn = kind switch
+        {
+            DesignFileKind.Dsn => fullPath,
+            DesignFileKind.Dsh => fullPath,
+            DesignFileKind.Sch => fullPath,
+            DesignFileKind.Opj => ResolveDsnFromOpj(fullPath),
+            _ => null
+        };
+
+        var info = new FileInfo(fullPath);
+        return new DesignSource(
+            fullPath,
+            kind,
+            resolvedDsn,
+            info.Length,
+            string.Empty);
+    }
+
+    public static DesignFileKind DetectKind(string filePath)
+    {
+        return Path.GetExtension(filePath).ToLowerInvariant() switch
+        {
+            ".dsn" => DesignFileKind.Dsn,
+            ".sch" => DesignFileKind.Sch,
+            ".opj" => DesignFileKind.Opj,
+            ".dsh" => DesignFileKind.Dsh,
+            _ => DesignFileKind.Unsupported
+        };
+    }
+
+    public static bool HasCaptureSignature(string filePath)
+    {
+        // Capture uses an OLE compound document, but so do Excel/Word. Require its design marker as well.
+        using var stream = File.OpenRead(filePath);
+        var bytes = new byte[(int)Math.Min(stream.Length, 1024 * 1024)];
+        stream.ReadExactly(bytes);
+        ReadOnlySpan<byte> ole = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+        return bytes.AsSpan().StartsWith(ole) && bytes.AsSpan().IndexOf("OrCAD Windows Design"u8) >= 0;
+    }
+
+    public static string? ResolveDsnFromOpj(string opjPath)
+    {
+        var directory = Path.GetDirectoryName(opjPath);
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+        {
+            return null;
+        }
+
+        var sameName = FindCaseInsensitiveFile(
+            directory,
+            Path.GetFileNameWithoutExtension(opjPath) + ".dsn");
+        if (sameName is not null)
+        {
+            return sameName;
+        }
+
+        try
+        {
+            var text = File.ReadAllText(opjPath);
+            foreach (Match match in DsnReferenceRegex().Matches(text))
+            {
+                var raw = match.Groups["path"].Value.Trim();
+                if (string.IsNullOrWhiteSpace(raw))
+                {
+                    continue;
+                }
+
+                var candidate = Path.IsPathRooted(raw)
+                    ? raw
+                    : Path.Combine(directory, raw.Replace('/', Path.DirectorySeparatorChar));
+
+                candidate = Path.GetFullPath(candidate);
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+
+                var caseInsensitive = FindCaseInsensitiveFile(
+                    Path.GetDirectoryName(candidate) ?? directory,
+                    Path.GetFileName(candidate));
+                if (caseInsensitive is not null)
+                {
+                    return caseInsensitive;
+                }
+            }
+        }
+        catch
+        {
+            // The .opj file may be binary or encrypted. Fall back to directory lookup.
+        }
+
+        var candidates = Directory.GetFiles(directory, "*.dsn", SearchOption.TopDirectoryOnly);
+        return candidates.Length == 1 ? candidates[0] : null;
+    }
+
+    private static string? FindCaseInsensitiveFile(string directory, string fileName)
+    {
+        if (!Directory.Exists(directory))
+        {
+            return null;
+        }
+
+        var direct = Path.Combine(directory, fileName);
+        if (File.Exists(direct))
+        {
+            return direct;
+        }
+
+        return Directory
+            .EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly)
+            .FirstOrDefault(path =>
+                string.Equals(Path.GetFileName(path), fileName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [GeneratedRegex(
+        @"""(?<path>[^""]+?\.dsn)""|'(?<path>[^']+?\.dsn)'|(?<path>[A-Za-z]:[\\/][^\s""'<>|]+?\.dsn)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex DsnReferenceRegex();
+}

@@ -1,0 +1,26 @@
+<Solution>
+  <Folder Name="/SCH-AI.Adapter/">
+    <Project Path="SCH-AI.Adapter/SchAi.Adapter.csproj" />
+  </Folder>
+  <Folder Name="/SCH-AI.Core/">
+    <Project Path="SCH-AI.Core/SchAi.Core.csproj" />
+  </Folder>
+  <Folder Name="/SCH-AI.Data/">
+    <Project Path="SCH-AI.Data/SchAi.Data.csproj" />
+  </Folder>
+  <Folder Name="/SCH-AI.Desktop/">
+    <Project Path="SCH-AI.Desktop/SchAi.Desktop.csproj" />
+  </Folder>
+  <Folder Name="/SCH-AI.Engine/">
+    <Project Path="SCH-AI.Engine/SchAi.Engine.csproj" />
+  </Folder>
+  <Folder Name="/SCH-AI.Reports/">
+    <Project Path="SCH-AI.Reports/SchAi.Reports.csproj" />
+  </Folder>
+  <Folder Name="/SCH-AI.Server/">
+    <Project Path="SCH-AI.Server/SchAi.Server.csproj" />
+  </Folder>
+  <Folder Name="/SCH-AI.Tests/">
+    <Project Path="SCH-AI.Tests/SchAi.Tests.csproj" />
+  </Folder>
+</Solution>

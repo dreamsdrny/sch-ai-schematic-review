@@ -1,0 +1,28 @@
+{
+  "_comment": "SCH-AI net map: alias/classify nets without editing the schematic. 'alias' is a Python re.sub replacement (use \\1 for capture groups). 'netClass' feeds high-speed classification, 'impedance' sets target impedance, 'differential' marks diff-pair topology.",
+  "rules": [
+    {
+      "_comment": "Boards that already name nets MIPI / CSI / DSI / D-PHY.",
+      "pattern": "(MIPI|CSI|DSI|D-?PHY)",
+      "netClass": "MIPI D-PHY",
+      "impedance": "100Ω",
+      "differential": true
+    },
+    {
+      "_comment": "Example only: declare generic DB channels as MIPI CSI lanes. Edit/adjust to match your real design before use.",
+      "pattern": "^DB_CH([A-K])_P$",
+      "alias": "MIPI_CSI0_LANE\\1_P",
+      "netClass": "MIPI D-PHY",
+      "impedance": "100Ω",
+      "differential": true
+    },
+    {
+      "_comment": "Example only: negative lane.",
+      "pattern": "^DB_CH([A-K])_N$",
+      "alias": "MIPI_CSI0_LANE\\1_N",
+      "netClass": "MIPI D-PHY",
+      "impedance": "100Ω",
+      "differential": true
+    }
+  ]
+}
