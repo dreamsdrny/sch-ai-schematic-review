@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\Core\SCH-AI.Core\SchAi.Core.csproj" />
+    <ProjectReference Include="..\..\Data\SCH-AI.Data\SchAi.Data.csproj" />
+    <ProjectReference Include="..\..\IO\SCH-AI.Adapter\SchAi.Adapter.csproj" />
+    <ProjectReference Include="..\..\IO\SCH-AI.Reports\SchAi.Reports.csproj" />
+    <ProjectReference Include="..\..\Engine\SCH-AI.Engine\SchAi.Engine.csproj" />
+  </ItemGroup>
+</Project>

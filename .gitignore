@@ -21,3 +21,5 @@ workspaces/
 # Local design inputs and licensed checklist templates
 circuit schematic/
 Checklist/*.xlsx
+Data/Samples/circuit schematic/
+Data/Templates/Checklist/*.xlsx

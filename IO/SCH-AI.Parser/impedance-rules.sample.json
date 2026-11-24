@@ -1,0 +1,23 @@
+{
+  "schemaVersion": "schai/impedance-rules/1.0",
+  "rules": [
+    {
+      "id": "PROJECT-SERDES-80",
+      "netPattern": "^EXAMPLE_SERDES_[PN]$",
+      "topology": "Differential",
+      "targetOhm": 80,
+      "tolerancePercent": 10,
+      "minRateMbps": 1000,
+      "maxRateMbps": 6000,
+      "reference": "示例，非规范：仅在项目/器件手册确认 80Ω 差分、1–6Gbps 时使用；请修改网络名和实际依据"
+    },
+    {
+      "id": "PROJECT-LVDS-100",
+      "netPattern": "^EXAMPLE_LVDS_[PN]$",
+      "topology": "Differential",
+      "targetOhm": 100,
+      "tolerancePercent": 10,
+      "reference": "示例：项目 LVDS 接口 100Ω±10% 差分要求；请替换为实际手册条款"
+    }
+  ]
+}

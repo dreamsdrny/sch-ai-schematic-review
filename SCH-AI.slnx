@@ -1,26 +1,27 @@
 <Solution>
-  <Folder Name="/SCH-AI.Adapter/">
-    <Project Path="SCH-AI.Adapter/SchAi.Adapter.csproj" />
+  <Folder Name="/IO/">
+    <Project Path="IO/SCH-AI.Adapter/SchAi.Adapter.csproj" />
+    <Project Path="IO/SCH-AI.Reports/SchAi.Reports.csproj" />
   </Folder>
-  <Folder Name="/SCH-AI.Core/">
-    <Project Path="SCH-AI.Core/SchAi.Core.csproj" />
+  <Folder Name="/Core/">
+    <Project Path="Core/SCH-AI.Core/SchAi.Core.csproj" />
   </Folder>
-  <Folder Name="/SCH-AI.Data/">
-    <Project Path="SCH-AI.Data/SchAi.Data.csproj" />
+  <Folder Name="/Data/">
+    <Project Path="Data/SCH-AI.Data/SchAi.Data.csproj" />
   </Folder>
-  <Folder Name="/SCH-AI.Desktop/">
-    <Project Path="SCH-AI.Desktop/SchAi.Desktop.csproj" />
+  <Folder Name="/GUI/">
+    <Project Path="GUI/SCH-AI.Desktop/SchAi.Desktop.csproj" />
   </Folder>
-  <Folder Name="/SCH-AI.Engine/">
-    <Project Path="SCH-AI.Engine/SchAi.Engine.csproj" />
+  <Folder Name="/Engine/">
+    <Project Path="Engine/SCH-AI.Engine/SchAi.Engine.csproj" />
   </Folder>
-  <Folder Name="/SCH-AI.Reports/">
-    <Project Path="SCH-AI.Reports/SchAi.Reports.csproj" />
+  <Folder Name="/Application/">
+    <Project Path="Application/SCH-AI.Application/SchAi.Application.csproj" />
   </Folder>
-  <Folder Name="/SCH-AI.Server/">
-    <Project Path="SCH-AI.Server/SchAi.Server.csproj" />
+  <Folder Name="/Server/">
+    <Project Path="Server/SCH-AI.Server/SchAi.Server.csproj" />
   </Folder>
-  <Folder Name="/SCH-AI.Tests/">
-    <Project Path="SCH-AI.Tests/SchAi.Tests.csproj" />
+  <Folder Name="/Tests/">
+    <Project Path="Tests/SCH-AI.Tests/SchAi.Tests.csproj" />
   </Folder>
 </Solution>

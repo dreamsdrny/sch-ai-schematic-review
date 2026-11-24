@@ -197,7 +197,7 @@ $slides = @(
       "",
       "Python 环境：",
       "  python -m venv .venv",
-      "  .venv\Scripts\python.exe -m pip install -r SCH-AI.Parser\requirements.txt",
+      "  .venv\Scripts\python.exe -m pip install -r IO\SCH-AI.Parser\requirements.txt",
       "",
       "运行桌面：dotnet run --project SCH-AI.Desktop",
       "启动时自动检测 Cadence Tcl 与 Python 解析器环境" ) },
