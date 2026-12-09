@@ -1,25 +1,121 @@
+# =============================================================================
+# SCH-AI 仓库上传要求（本文件是唯一权威的排除清单）
+# 规则：只上传源码、工程配置、脚本与文本文档；构建产物、数据、凭据一律不上传。
+# 详细说明见 docs/上传文件要求.md，提交前校验：powershell -File scripts/verify-upload.ps1
+# =============================================================================
+
+# --- 构建产物 / IDE / 工具缓存 ---------------------------------------------
 bin/
 obj/
+build/
+dist/
+artifacts/
+TestResults/
+BenchmarkDotNet.Artifacts/
+coverage/
+coverage.*
 .vs/
 .idea/
+.vscode/
 *.user
 *.suo
 *.DotSettings.user
+*.userprefs
+*.swp
+
+# --- .NET / NuGet 产物 ------------------------------------------------------
+# 只上传源码；任何已编译二进制与打包产物都不入库（含发布目录、CI 产物）
+*.dll
+*.exe
+*.pdb
+*.deps.json
+*.runtimeconfig.json
+*.nupkg
+*.snupkg
+*.msi
+*.appx
+*.appxbundle
+
+# --- 压缩包 / 发布交付物 ----------------------------------------------------
+*.zip
+*.7z
+*.rar
+*.tar
+*.gz
+*.tgz
+*.bz2
+*.xz
+
+# --- Python 环境与缓存 ------------------------------------------------------
+.venv/
+.venv*/
+venv/
 __pycache__/
 *.py[cod]
-.venv/
-.pytest_cache/
-.venv*/
 *.egg-info/
-dist/
-build/
-TestResults/
-*.xlsx.lock
-*.DSNlck
-workspaces/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+htmlcov/
+.coverage
 
-# Local design inputs and licensed checklist templates
+# --- 设计输入、样例与受版权保护的检查表模板（业务数据，不入库）-------------
 circuit schematic/
-Checklist/*.xlsx
-Data/Samples/circuit schematic/
+Checklist/
+Data/Samples/
 Data/Templates/Checklist/*.xlsx
+*.xlsx
+*.xlsm
+*.xls
+*.xlsb
+*.DSNlck
+*.xlsx.lock
+*.dsn
+*.opj
+*.dsh
+*.sch
+*.OLB
+*.olb
+*.csv
+*.pdf
+
+# --- 运行期数据 / 日志 / 工作区 --------------------------------------------
+workspaces/
+workspace/
+logs/
+*.log
+*.trx
+*.coverage
+*.cache
+*.tmp
+*.temp
+tmp/
+temp/
+*.bak
+*.orig
+*.rej
+
+# --- Office / 二进制文档（文档请用 Markdown；PPT 由 docs/build-ppt.ps1 生成）-
+*.pptx
+*.ppt
+*.docx
+*.doc
+*.ico
+
+# 构建必需的图标：唯一允许入库的二进制资源（GUI/SCH-AI.Desktop/SchAi.Desktop.csproj 引用）
+!GUI/SCH-AI.Desktop/Assets/Qiao_Sch.ico
+
+# --- 凭据 / 本地配置（公开仓库，绝不能提交）--------------------------------
+.env
+.env.*
+*.env
+secrets.json
+appsettings.*.local.json
+*.pfx
+*.p12
+*.snk
+*.pem
+*.key
+*.secret
+*.token

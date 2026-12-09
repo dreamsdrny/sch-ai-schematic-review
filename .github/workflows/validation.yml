@@ -1,0 +1,58 @@
+name: Build, contracts and security
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validation:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Upload policy (code only)
+        shell: pwsh
+        run: ./scripts/verify-upload.ps1
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Python environment
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install -r IO/SCH-AI.Parser/requirements.txt
+          $python = (Resolve-Path .venv/Scripts/python.exe).Path
+          "SCHAI_PYTHON=$python" >> $env:GITHUB_ENV
+          "SCHAI_SOURCE_ROOT=$env:GITHUB_WORKSPACE" >> $env:GITHUB_ENV
+      - name: C# tests and desktop build (sequential)
+        shell: pwsh
+        run: |
+          dotnet test Tests/SCH-AI.Tests/SchAi.Tests.csproj --logger trx --results-directory artifacts/tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet build GUI/SCH-AI.Desktop/SchAi.Desktop.csproj -c Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet run --project scripts/AppearanceTests/SchAi.AppearanceTests.csproj -- artifacts/appearance
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Python tests and benchmark
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "$env:GITHUB_WORKSPACE/IO/SCH-AI.Parser"
+          .\.venv\Scripts\python.exe -m pytest IO/SCH-AI.Parser/tests -q --junitxml=artifacts/python-tests.xml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\.venv\Scripts\python.exe IO/SCH-AI.Parser/benchmarks/large_design.py --size 5000 --out artifacts/benchmark.json
+      - name: Dependency audit (does not hide known advisories)
+        shell: pwsh
+        run: |
+          dotnet list SCH-AI.slnx package --vulnerable --include-transitive --format json --output-version 1 > artifacts/dependency-audit.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $audit = Get-Content artifacts/dependency-audit.json -Raw | ConvertFrom-Json
+          $vulnerable = @($audit.projects.frameworks.topLevelPackages + $audit.projects.frameworks.transitivePackages) | Where-Object { $_.vulnerabilities }
+          if ($vulnerable) { Write-Error 'Dependency advisories remain; review artifacts/dependency-audit.json'; exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: validation-evidence
+          path: artifacts/
