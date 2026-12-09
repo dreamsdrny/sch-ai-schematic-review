@@ -25,8 +25,8 @@ public static class DsnExtractionReader
         var document = new DsnViewerDocument { ExtractDirectory = Path.GetFullPath(extractDirectory) };
         ReadDesignHeader(document);
         var pages = ReadPages(document);
-        ReadParts(document);
-        ReadPins(document);
+        var partsByKey = ReadParts(document);
+        ReadPins(document, partsByKey);
         var graphicsPath = Path.Combine(extractDirectory, "graphics.jsonl");
         document.GeometryAvailable = File.Exists(graphicsPath);
         if (document.GeometryAvailable)
@@ -139,8 +139,11 @@ public static class DsnExtractionReader
         return result;
     }
 
-    private static void ReadParts(DsnViewerDocument document)
+    private static Dictionary<string, List<DsnViewerPart>> ReadParts(DsnViewerDocument document)
     {
+        // Records sharing one componentKey (multi-gate parts placed several times) are
+        // kept in file order so the pins can be distributed back to the right gate.
+        var byKey = new Dictionary<string, List<DsnViewerPart>>(StringComparer.OrdinalIgnoreCase);
         foreach (var part in ReadJsonl(Path.Combine(document.ExtractDirectory, "components.jsonl")))
         {
             var model = new DsnViewerPart
@@ -184,6 +187,11 @@ public static class DsnExtractionReader
             }
 
             document.Parts.Add(model);
+            if (!byKey.TryGetValue(model.Key, out var records))
+            {
+                byKey[model.Key] = records = new List<DsnViewerPart>();
+            }
+            records.Add(model);
         }
 
         document.Parts.Sort((a, b) =>
@@ -191,42 +199,82 @@ public static class DsnExtractionReader
             var page = string.Compare(a.Page, b.Page, StringComparison.OrdinalIgnoreCase);
             return page != 0 ? page : string.Compare(a.RefDes, b.RefDes, StringComparison.OrdinalIgnoreCase);
         });
+        return byKey;
     }
 
-    private static void ReadPins(DsnViewerDocument document)
+    private static void ReadPins(DsnViewerDocument document, Dictionary<string, List<DsnViewerPart>> partsByKey)
     {
-        // Multi-gate parts (U6A/U6B...) share one componentKey; pins are merged onto
-        // the first record, which then lists the whole package's pins in the table.
-        var partsByKey = new Dictionary<string, DsnViewerPart>(StringComparer.OrdinalIgnoreCase);
-        foreach (var part in document.Parts)
-        {
-            if (!partsByKey.ContainsKey(part.Key))
-            {
-                partsByKey[part.Key] = part;
-            }
-        }
-
+        var pinsByKey = new Dictionary<string, List<DsnViewerPin>>(StringComparer.OrdinalIgnoreCase);
         foreach (var pin in ReadJsonl(Path.Combine(document.ExtractDirectory, "pins.jsonl")))
         {
             var partKey = GetString(pin, "componentKey") ?? string.Empty;
-            if (!partsByKey.TryGetValue(partKey, out var part))
+            var model = new DsnViewerPin
+            {
+                PartKey = partKey,
+                RefDes = GetString(pin, "refDes") ?? string.Empty,
+                Page = GetString(pin, "page") ?? string.Empty,
+                Number = GetString(pin, "pinNumber") ?? string.Empty,
+                Name = GetString(pin, "pinName") ?? string.Empty,
+                TypeCode = GetInt(pin, "pinTypeCode"),
+                PinIndex = GetInt(pin, "pinIndex"),
+                NetKey = GetString(pin, "netKey") ?? string.Empty,
+                NetName = GetString(pin, "netName") ?? string.Empty,
+                IsNoConnect = GetBool(pin, "isNoConnect")
+            };
+            if (!pinsByKey.TryGetValue(partKey, out var list))
+            {
+                pinsByKey[partKey] = list = new List<DsnViewerPin>();
+            }
+            list.Add(model);
+        }
+
+        foreach (var (partKey, pins) in pinsByKey)
+        {
+            if (!partsByKey.TryGetValue(partKey, out var records) || records.Count == 0)
             {
                 continue;
             }
 
-            part.Pins.Add(new DsnViewerPin
+            if (records.Count == 1)
             {
-                PartKey = partKey,
-                RefDes = GetString(pin, "refDes") ?? part.RefDes,
-                Page = GetString(pin, "page") ?? part.Page,
-                Number = GetString(pin, "pinNumber") ?? string.Empty,
-                Name = GetString(pin, "pinName") ?? string.Empty,
-                TypeCode = GetInt(pin, "pinTypeCode"),
-                NetKey = GetString(pin, "netKey") ?? string.Empty,
-                NetName = GetString(pin, "netName") ?? string.Empty,
-                IsNoConnect = GetBool(pin, "isNoConnect")
-            });
+                records[0].Pins.AddRange(pins);
+                continue;
+            }
+
+            // The extractor writes one contiguous pin block per placed gate, each block
+            // restarting at pinIndex 0; use those restarts to attribute pins per gate.
+            var blocks = SplitPinBlocks(pins);
+            if (blocks.Count == records.Count)
+            {
+                for (var i = 0; i < records.Count; i++)
+                {
+                    records[i].Pins.AddRange(blocks[i]);
+                }
+            }
+            else
+            {
+                // Ambiguous (e.g., some gates have no pins): merge onto the first record.
+                records[0].Pins.AddRange(pins);
+            }
         }
+    }
+
+    private static List<List<DsnViewerPin>> SplitPinBlocks(List<DsnViewerPin> pins)
+    {
+        var blocks = new List<List<DsnViewerPin>>();
+        List<DsnViewerPin>? current = null;
+        foreach (var pin in pins)
+        {
+            if (current is null || pin.PinIndex == 0)
+            {
+                current = new List<DsnViewerPin>();
+                blocks.Add(current);
+            }
+
+            current.Add(pin);
+        }
+
+        return blocks;
     }
 
     /// <summary>

@@ -223,6 +223,7 @@ public sealed class DsnViewerPin
     public string Number { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public int TypeCode { get; set; }
+    public int PinIndex { get; set; }
     public string NetKey { get; set; } = string.Empty;
     public string NetName { get; set; } = string.Empty;
     public bool IsNoConnect { get; set; }

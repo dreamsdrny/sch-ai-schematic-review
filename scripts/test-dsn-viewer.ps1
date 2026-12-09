@@ -126,6 +126,7 @@ try {
         if ($process.HasExited) { throw "程序启动退出：$($process.ExitCode)" }
     } while (!$script:window -and [DateTime]::UtcNow -lt $deadline)
     Assert-Gui ($null -ne $script:window) "主窗口启动"
+    $mainWindow = $script:window
     $deadline = [DateTime]::UtcNow.AddSeconds(30)
     while (!(Element 'RunButton').Current.IsEnabled -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
 
@@ -260,6 +261,11 @@ try {
     Assert-Gui ($null -ne $netTab) "网络标签页存在"
     ([Windows.Automation.SelectionItemPattern]$netTab.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)).Select()
     Start-Sleep -Milliseconds 400
+    # Regression: the filter box must span the panel (it once collapsed to 22px wide).
+    $netFilter = Element 'NetFilterBox'
+    Assert-Gui ($null -ne $netFilter) "网络过滤框存在"
+    $netFilterRect = $netFilter.Current.BoundingRectangle
+    Assert-Gui ($netFilterRect.Width -ge 100) "网络过滤框布局正常（宽 $([int]$netFilterRect.Width)px）"
     Set-Text 'NetFilterBox' 'CAN_L'
     Start-Sleep -Milliseconds 400
     $netsGrid = Element 'NetsListGrid'
@@ -275,6 +281,20 @@ try {
     }
 
     Assert-Gui ((Get-FileHash $Design).Hash -eq $inputHash) "原理图 SHA256 不变"
+
+    # Re-opening from the main window must reuse the same viewer window, not spawn another.
+    $savedViewer = $script:window
+    $script:window = $mainWindow
+    Invoke-Button 'OpenViewerButton2'
+    Start-Sleep -Seconds 3
+    $script:window = $savedViewer
+    $viewerWindowCount = 0
+    foreach ($entry in [WinEnum]::Titles([uint32]$process.Id)) {
+        if (($entry -split '\|')[0] -like 'SCH-AI 原理图浏览器*') { $viewerWindowCount++ }
+    }
+    Assert-Gui ($viewerWindowCount -eq 1) "重复打开复用同一浏览器窗口（实际 $viewerWindowCount 个）"
+    $reuseStatus = Wait-Text 'StatusText' '已打开' 10
+    Assert-Gui ($reuseStatus -match '已打开') "复用窗口重新加载设计: $reuseStatus"
 
     # Back to the project tab for the Design Cache checks.
     foreach ($tab in $tabItems) {

@@ -367,7 +367,7 @@ public sealed class DsnViewerTests
     }
 
     [Fact]
-    public void Reader_MultiGateDuplicateComponentKeysMergeOntoFirstRecord()
+    public void Reader_MultiGatePinsDistributeToTheirGate()
     {
         var root = CreateTempDirectory();
         try
@@ -380,24 +380,71 @@ public sealed class DsnViewerTests
                 """);
             WriteAllText(extract, "components.jsonl",
                 """
-                {"componentKey":"P1|U6|U6","refDes":"U6","value":"SN74LVC08","partNumber":"","footprint":"","description":"","partType":"IC","sourceLibrary":"","sourcePart":"U.Normal","page":"P1","occurrencePath":"U6","pinCount":4,"isIc":true,"locationX":100,"locationY":100,"rotation":0,"mirrored":false,"bboxX1":80,"bboxY1":80,"bboxX2":120,"bboxY2":120,"properties":{}}
-                {"componentKey":"P1|U6|U6","refDes":"U6","value":"SN74LVC08","partNumber":"","footprint":"","description":"","partType":"IC","sourceLibrary":"","sourcePart":"U.Normal","page":"P1","occurrencePath":"U6","pinCount":4,"isIc":true,"locationX":300,"locationY":100,"rotation":0,"mirrored":false,"bboxX1":280,"bboxY1":80,"bboxX2":320,"bboxY2":120,"properties":{}}
+                {"componentKey":"P1|U6|U6","refDes":"U6","value":"SN74LVC08","partNumber":"","footprint":"","description":"","partType":"IC","sourceLibrary":"","sourcePart":"U.Normal","page":"P1","occurrencePath":"U6","pinCount":2,"isIc":true,"locationX":100,"locationY":100,"rotation":0,"mirrored":false,"bboxX1":80,"bboxY1":80,"bboxX2":120,"bboxY2":120,"properties":{}}
+                {"componentKey":"P1|U6|U6","refDes":"U6","value":"SN74LVC08","partNumber":"","footprint":"","description":"","partType":"IC","sourceLibrary":"","sourcePart":"U.Normal","page":"P1","occurrencePath":"U6","pinCount":2,"isIc":true,"locationX":300,"locationY":100,"rotation":0,"mirrored":false,"bboxX1":280,"bboxY1":80,"bboxX2":320,"bboxY2":120,"properties":{}}
                 {"componentKey":"P1|R1|R1","refDes":"R1","value":"1k","partNumber":"","footprint":"","description":"","partType":"RES","sourceLibrary":"","sourcePart":"R.Normal","page":"P1","pinCount":2,"isIc":false,"locationX":500,"locationY":500,"rotation":0,"mirrored":false,"bboxX1":480,"bboxY1":480,"bboxX2":520,"bboxY2":520,"properties":{}}
                 """);
+            // Two contiguous pin blocks (each restarts at pinIndex 0) for the two gates.
             WriteAllText(extract, "pins.jsonl",
                 """
                 {"pinKey":"P1|U6|U6|1|A|0","componentKey":"P1|U6|U6","refDes":"U6","page":"P1","pinIndex":0,"pinNumber":"1","pinName":"A","pinTypeCode":1,"pinType":"TYPE_1","netKey":"net_1","netName":"N1","isNoConnect":false}
-                {"pinKey":"P1|U6|U6|5|B|4","componentKey":"P1|U6|U6","refDes":"U6","page":"P1","pinIndex":4,"pinNumber":"5","pinName":"B","pinTypeCode":1,"pinType":"TYPE_1","netKey":"net_2","netName":"N2","isNoConnect":false}
+                {"pinKey":"P1|U6|U6|2|B|1","componentKey":"P1|U6|U6","refDes":"U6","page":"P1","pinIndex":1,"pinNumber":"2","pinName":"B","pinTypeCode":1,"pinType":"TYPE_1","netKey":"net_2","netName":"N2","isNoConnect":false}
+                {"pinKey":"P1|U6|U6|5|C|0","componentKey":"P1|U6|U6","refDes":"U6","page":"P1","pinIndex":0,"pinNumber":"5","pinName":"C","pinTypeCode":1,"pinType":"TYPE_1","netKey":"net_3","netName":"N3","isNoConnect":false}
+                {"pinKey":"P1|U6|U6|6|D|1","componentKey":"P1|U6|U6","refDes":"U6","page":"P1","pinIndex":1,"pinNumber":"6","pinName":"D","pinTypeCode":1,"pinType":"TYPE_1","netKey":"net_4","netName":"N4","isNoConnect":false}
                 """);
 
             var document = DsnExtractionReader.Read(extract);
 
-            // Both gate instances render as separate symbols; pins merge onto the first.
+            // Both gates render as separate symbols; each gate owns its own pin block.
+            // The part list is sorted by page/refdes (ties are unordered), so match gates
+            // by their placement position instead of list order.
             Assert.Equal(3, document.Parts.Count);
-            var u6Gates = document.Parts.Where(p => p.RefDes == "U6").ToList();
-            Assert.Equal(2, u6Gates.Count);
-            Assert.Equal(2, u6Gates[0].Pins.Count);
-            Assert.Empty(u6Gates[1].Pins);
+            var gates = document.Parts.Where(p => p.RefDes == "U6").ToList();
+            Assert.Equal(2, gates.Count);
+            var firstGate = gates.Single(p => p.LocationX < 200);
+            var secondGate = gates.Single(p => p.LocationX > 200);
+            Assert.Equal(new[] { "1", "2" }, firstGate.Pins.Select(p => p.Number).ToArray());
+            Assert.Equal(new[] { "5", "6" }, secondGate.Pins.Select(p => p.Number).ToArray());
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public void Reader_MultiGateAmbiguousPinsMergeOntoFirstRecord()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var extract = Path.Combine(root, "extract");
+            Directory.CreateDirectory(extract);
+            WriteAllText(extract, "pages.jsonl",
+                """
+                {"pageKey":"P1","name":"P1","number":1,"partCount":2,"wireCount":0,"netCount":0}
+                """);
+            WriteAllText(extract, "components.jsonl",
+                """
+                {"componentKey":"P1|U6|U6","refDes":"U6","value":"SN74LVC08","partNumber":"","footprint":"","description":"","partType":"IC","sourceLibrary":"","sourcePart":"U.Normal","page":"P1","occurrencePath":"U6","pinCount":1,"isIc":true,"locationX":100,"locationY":100,"rotation":0,"mirrored":false,"bboxX1":80,"bboxY1":80,"bboxX2":120,"bboxY2":120,"properties":{}}
+                {"componentKey":"P1|U6|U6","refDes":"U6","value":"SN74LVC08","partNumber":"","footprint":"","description":"","partType":"IC","sourceLibrary":"","sourcePart":"U.Normal","page":"P1","occurrencePath":"U6","pinCount":1,"isIc":true,"locationX":300,"locationY":100,"rotation":0,"mirrored":false,"bboxX1":280,"bboxY1":80,"bboxX2":320,"bboxY2":120,"properties":{}}
+                """);
+            // One block only (e.g., one gate has no pins): pins fall back to the first record.
+            WriteAllText(extract, "pins.jsonl",
+                """
+                {"pinKey":"P1|U6|U6|1|A|0","componentKey":"P1|U6|U6","refDes":"U6","page":"P1","pinIndex":0,"pinNumber":"1","pinName":"A","pinTypeCode":1,"pinType":"TYPE_1","netKey":"net_1","netName":"N1","isNoConnect":false}
+                {"pinKey":"P1|U6|U6|2|B|1","componentKey":"P1|U6|U6","refDes":"U6","page":"P1","pinIndex":1,"pinNumber":"2","pinName":"B","pinTypeCode":1,"pinType":"TYPE_1","netKey":"net_2","netName":"N2","isNoConnect":false}
+                """);
+
+            var document = DsnExtractionReader.Read(extract);
+
+            var gates = document.Parts.Where(p => p.RefDes == "U6").ToList();
+            Assert.Equal(2, gates.Count);
+            var withPins = gates.Single(p => p.Pins.Count > 0);
+            var withoutPins = gates.Single(p => p.Pins.Count == 0);
+            Assert.Equal(2, withPins.Pins.Count);
+            Assert.Equal(100, withPins.LocationX);   // parse order: first record owns the block
+            Assert.Equal(300, withoutPins.LocationX);
         }
         finally
         {
@@ -473,6 +520,98 @@ public sealed class DsnViewerTests
             // WiresNear also only matches real endpoints.
             Assert.Single(document.WiresNear("P1", new DsnPoint(160, 250), 10));
             Assert.Empty(document.WiresNear("P1", new DsnPoint(105, 225), 5));
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public void Search_MergesMultiGateInstances()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var extract = Path.Combine(root, "extract");
+            Directory.CreateDirectory(extract);
+            WriteAllText(extract, "pages.jsonl",
+                """
+                {"pageKey":"P1","name":"P1","number":1,"partCount":2,"wireCount":0,"netCount":0}
+                """);
+            WriteAllText(extract, "components.jsonl",
+                """
+                {"componentKey":"P1|U6|U6","refDes":"U6","value":"SN74LVC08","partNumber":"74LVC08","footprint":"","description":"","partType":"IC","sourceLibrary":"","sourcePart":"U.Normal","page":"P1","occurrencePath":"U6","pinCount":4,"isIc":true,"locationX":100,"locationY":100,"rotation":0,"mirrored":false,"bboxX1":80,"bboxY1":80,"bboxX2":120,"bboxY2":120,"properties":{}}
+                {"componentKey":"P1|U6|U6","refDes":"U6","value":"SN74LVC08","partNumber":"74LVC08","footprint":"","description":"","partType":"IC","sourceLibrary":"","sourcePart":"U.Normal","page":"P1","occurrencePath":"U6","pinCount":4,"isIc":true,"locationX":300,"locationY":100,"rotation":0,"mirrored":false,"bboxX1":280,"bboxY1":80,"bboxX2":320,"bboxY2":120,"properties":{}}
+                """);
+
+            var document = DsnExtractionReader.Read(extract);
+            var results = DsnViewerSearch.Search(document, "U6");
+
+            // Look-alike duplicates collapse into one row with an instance count.
+            var row = Assert.Single(results, r => r.Kind == "part");
+            Assert.Equal("U6", row.Name);
+            Assert.Equal(2, row.InstanceCount);
+            Assert.Contains("×2", row.Detail);
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public void Search_TruncatesAtMaxResults()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var extract = Path.Combine(root, "extract");
+            Directory.CreateDirectory(extract);
+            WriteAllText(extract, "pages.jsonl",
+                """
+                {"pageKey":"P1","name":"P1","number":1,"partCount":305,"wireCount":0,"netCount":0}
+                """);
+            var components = new System.Text.StringBuilder();
+            for (var i = 1; i <= 305; i++)
+            {
+                components.AppendLine(
+                    $"{{\"componentKey\":\"P1|R{i}|R{i}\",\"refDes\":\"R{i}\",\"value\":\"10k\",\"partNumber\":\"\",\"footprint\":\"\",\"description\":\"\",\"partType\":\"RES\",\"sourceLibrary\":\"\",\"sourcePart\":\"R.Normal\",\"page\":\"P1\",\"occurrencePath\":\"R{i}\",\"pinCount\":2,\"isIc\":false,\"locationX\":{i},\"locationY\":100,\"rotation\":0,\"mirrored\":false,\"bboxX1\":{i},\"bboxY1\":100,\"bboxX2\":{i + 10},\"bboxY2\":120,\"properties\":{{}}}}");
+            }
+            WriteAllText(extract, "components.jsonl", components.ToString());
+
+            var document = DsnExtractionReader.Read(extract);
+            var results = DsnViewerSearch.Search(document, "10k");
+
+            // The result list is capped; the viewer shows the "300+" truncation hint.
+            Assert.Equal(DsnViewerSearch.MaxResults, results.Count);
+        }
+        finally
+        {
+            Cleanup(root);
+        }
+    }
+
+    [Fact]
+    public void Reader_KeepsPerPageDocUnits()
+    {
+        var root = CreateTempDirectory();
+        try
+        {
+            var extract = Path.Combine(root, "extract");
+            Directory.CreateDirectory(extract);
+            WriteAllText(extract, "pages.jsonl",
+                """
+                {"pageKey":"P1","name":"P1","number":1,"partCount":0,"wireCount":0,"netCount":0,"pageWidthRaw":20200,"pageHeightRaw":15200,"isMetric":false,"docUnitsPerInch":100.0}
+                {"pageKey":"P2","name":"P2","number":2,"partCount":0,"wireCount":0,"netCount":0,"pageWidthRaw":420000,"pageHeightRaw":297000,"isMetric":true,"docUnitsPerInch":100.0}
+                """);
+
+            var document = DsnExtractionReader.Read(extract);
+
+            Assert.Equal(2, document.Pages.Count);
+            Assert.All(document.Pages, p => Assert.Equal(100, p.DocUnitsPerInch));
+            Assert.InRange(document.Pages[0].Width, 2019.0, 2020.1);   // imperial: 20200 mil -> 2020 units
+            Assert.InRange(document.Pages[1].Width, 1653.0, 1654.1);   // metric A3: 420000 um -> 1653.5 units
         }
         finally
         {

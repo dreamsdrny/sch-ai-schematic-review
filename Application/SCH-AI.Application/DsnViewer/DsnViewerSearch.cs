@@ -17,6 +17,9 @@ public sealed class DsnSearchResult
     /// <summary>Navigable target: DsnViewerPart, DsnViewerNet or DsnViewerOffPage.</summary>
     public object Target { get; set; } = new();
 
+    /// <summary>Number of placed instances sharing this part key (multi-gate parts).</summary>
+    public int InstanceCount { get; set; } = 1;
+
     public bool IsExact { get; set; }
 }
 
@@ -39,8 +42,11 @@ public static class DsnViewerSearch
         }
 
         var needle = query.Trim();
-        foreach (var part in document.Parts)
+        // Placements sharing one componentKey (multi-gate parts) are merged into a
+        // single result row with an instance count, so "U6" does not list look-alike rows.
+        foreach (var group in document.Parts.GroupBy(p => p.Key, StringComparer.OrdinalIgnoreCase))
         {
+            var part = group.First();
             var exact = string.Equals(part.RefDes, needle, StringComparison.OrdinalIgnoreCase);
             var hit = exact ||
                       Contains(part.Value, needle) ||
@@ -63,14 +69,16 @@ public static class DsnViewerSearch
 
             if (hit)
             {
+                var instances = group.Count();
                 results.Add(new DsnSearchResult
                 {
                     Kind = "part",
                     Name = part.RefDes,
-                    Detail = BuildPartDetail(part),
+                    Detail = BuildPartDetail(part) + (instances > 1 ? $" ×{instances}" : string.Empty),
                     Page = part.Page,
                     PageNumber = PageNumber(document, part.Page),
                     Target = part,
+                    InstanceCount = instances,
                     IsExact = exact
                 });
             }
