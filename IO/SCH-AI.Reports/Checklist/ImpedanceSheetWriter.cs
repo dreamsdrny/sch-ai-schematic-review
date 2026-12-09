@@ -11,7 +11,7 @@ public static class ImpedanceSheetWriter
         if (workbook.Worksheets.Any(w => w.Name == name)) workbook.Worksheets.Delete(name);
         var sheet = workbook.Worksheets.Add(name);
         sheet.Cell(1, 1).Value = "原理图阻抗/设计速率核对：Match 仅表示标注匹配参考规则，不证明器件能力、SI 仿真或 PCB 实测通过。";
-        sheet.Cell(2, 1).Value = "规则来源: " + report.RuleSource;
+        ReportText.Set(sheet.Cell(2, 1), "规则来源: " + report.RuleSource);
         sheet.Cell(3, 1).Value = "Match=图纸标注匹配；Conflict=标注冲突；MissingAnnotation=未找到标注；Unknown=条件/证据不足；NotRequired=当前规则不要求。";
         var headers = new[] { "Net", "Net ID", "Pages", "Interface", "Topology", "Rated/protocol hint (not actual)",
             "Drawing impedance", "Annotation source", "Expected impedance", "Impedance check", "Signal Mbps",
@@ -29,7 +29,7 @@ public static class ImpedanceSheetWriter
                 net.SignalRateMbps?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "",
                 net.SignalClockMhz?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "",
                 net.RateCheck, net.CheckRule, net.CheckConditions, net.CheckEvidence };
-            for (var col = 0; col < values.Length; col++) sheet.Cell(row, col + 1).Value = values[col];
+            for (var col = 0; col < values.Length; col++) ReportText.Set(sheet.Cell(row, col + 1), values[col]);
             sheet.Cell(row, 10).Style.Fill.BackgroundColor = net.ImpedanceCheck == "Conflict" ? XLColor.LightPink :
                 net.ImpedanceCheck == "Match" ? XLColor.LightGreen : XLColor.LightYellow;
             row++;
@@ -40,10 +40,10 @@ public static class ImpedanceSheetWriter
         sheet.Cell(row++, 1).Value = "未绑定/未确认的图纸阻抗及速率注释（不可自动套用全页网络）";
         foreach (var note in report.UnassignedAnnotations)
         {
-            sheet.Cell(row, 1).Value = note.Page;
-            sheet.Cell(row, 2).Value = note.Source;
-            sheet.Cell(row, 3).Value = note.Text;
-            sheet.Cell(row, 4).Value = note.Evidence;
+            ReportText.Set(sheet.Cell(row, 1), note.Page);
+            ReportText.Set(sheet.Cell(row, 2), note.Source);
+            ReportText.Set(sheet.Cell(row, 3), note.Text);
+            ReportText.Set(sheet.Cell(row, 4), note.Evidence);
             row++;
         }
         sheet.Columns(1, 14).Width = 22;

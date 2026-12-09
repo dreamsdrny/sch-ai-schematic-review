@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text;
 using System.Text.Json;
 using SchAi.Core.Models;
 using SchAi.Core.Services;
@@ -62,53 +61,20 @@ public sealed class PspiceSchExtractor
         startInfo.Environment["PYTHONPATH"] = _options.ParserRoot;
         startInfo.Environment["PYTHONIOENCODING"] = "utf-8";
 
-        using var process = new Process { StartInfo = startInfo };
-        var stdout = new StringBuilder();
-        var stderr = new StringBuilder();
-        process.OutputDataReceived += (_, e) =>
-        {
-            if (e.Data is not null)
-            {
-                stdout.AppendLine(e.Data);
-            }
-        };
-        process.ErrorDataReceived += (_, e) =>
-        {
-            if (e.Data is not null)
-            {
-                stderr.AppendLine(e.Data);
-            }
-        };
-
         try
         {
-            process.Start();
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(30, _options.TimeoutSeconds)));
-            try
-            {
-                await process.WaitForExitAsync(timeout.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-
-                result.Error = $"PSpice .sch extraction timed out after {_options.TimeoutSeconds} seconds.";
-            }
-
-            result.ExitCode = process.HasExited ? process.ExitCode : -1;
-            result.StdOut = stdout.ToString();
-            result.StdErr = stderr.ToString();
-            File.WriteAllText(logPath, BuildLog(result));
+            cancellationToken.ThrowIfCancellationRequested();
+            ProcessArtifacts.Prepare(extractDirectory, "summary.json");
+            var execution = await new ExternalProcessRunner().RunAsync(startInfo,
+                TimeSpan.FromSeconds(Math.Max(30, _options.TimeoutSeconds)), cancellationToken).ConfigureAwait(false);
+            result.ExitCode = execution.ExitCode;
+            result.StdOut = execution.StdOut;
+            result.StdErr = execution.StdErr;
+            result.Error = execution.Error;
+            DiagnosticLog.WriteProcess(logPath, execution);
 
             var summaryPath = Path.Combine(extractDirectory, "summary.json");
-            result.Success = result.ExitCode == 0 && File.Exists(summaryPath);
+            result.Success = execution.Success && File.Exists(summaryPath);
             if (File.Exists(summaryPath))
             {
                 result.Counts = ReadSummary(summaryPath);
@@ -123,7 +89,9 @@ public sealed class PspiceSchExtractor
         }
         catch (Exception ex)
         {
+            result.Success = false;
             result.Error = ex.Message;
+            DiagnosticLog.Write("PSpice 提取", ex);
             try
             {
                 File.WriteAllText(logPath, BuildLog(result));
@@ -140,8 +108,6 @@ public sealed class PspiceSchExtractor
     private static Dictionary<string, int> ReadSummary(string summaryPath)
     {
         var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
             using var document = JsonDocument.Parse(File.ReadAllText(summaryPath));
             foreach (var property in document.RootElement.EnumerateObject())
             {
@@ -150,12 +116,6 @@ public sealed class PspiceSchExtractor
                     counts[property.Name] = value;
                 }
             }
-        }
-        catch
-        {
-            // A malformed summary should not fail the extraction result.
-        }
-
         return counts;
     }
 

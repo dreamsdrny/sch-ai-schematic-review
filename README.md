@@ -3,7 +3,12 @@
 
 ## 当前版本
 
-- 运行：`dist/SCH-AI-Compact-Workbench/SchAi.Desktop.exe`（Windows x64 自包含 .NET 发布）。
+- 运行：`dist/SCH-AI-Appearance-Final-20261125/SchAi.Desktop.exe`（Windows x64 自包含 .NET 发布，Qiao 图标）。
+- 新增 **DSN 原理图浏览器**（OrCAD Capture 风格）：主界面“项目与文件 → 打开 DSN 原理图浏览器”或底部“原理图浏览器”按钮；**支持命令行直开**（`SchAi.Desktop.exe 设计.dsn`，资源管理器右键“打开方式”选本程序后双击 .dsn 即可查看）与**拖放打开**（拖到主窗口或浏览器窗口）；页面树 + Design Cache + 网络列表页签、导线/总线入口/器件/网络标注/结点/页面注释图形几何渲染、引脚编号与引脚名标注、图纸网格参考、跨页信号追踪（双击跨页连接符跳转 + 页间引用标注）、属性全文查找与结果面板、网络成员交叉探针跳页、网络高亮、缩放平移、导出页面 PNG。提取端 `extract_design.tcl` 新增只读几何导出（`graphics.jsonl` 等，逐图元容错）；库符号真实图形需 Cadence C++ SDK（开发文档第 22 节）。
+- 中英文、浅深色、自定义背景和项目菜单说明：[docs/界面语言主题与背景.md](docs/界面语言主题与背景.md)。
+- 本轮 20 项问题闭环与依赖说明：[docs/P0-P2闭环与Qiao图标.md](docs/P0-P2闭环与Qiao图标.md)。
+- 第 7–12 项加固、基准与限制：[docs/加固7-12与性能验证.md](docs/加固7-12与性能验证.md)。
+- 本次正确性修复与边界说明：[docs/正确性修复与验证.md](docs/正确性修复与验证.md)。旧发布目录保留。
 - GUI 默认窗口不超过屏幕工作区面积的一半，支持最小化/最大化、调整大小及 80%～125% 内容缩放。
 - 代码按功能整理：`GUI/` 界面、`Application/` 编排、`IO/` 提取/解析/报告、`Data/` 存储与资料、`Core/` 模型、`Engine/` 规则、`Tests/` 测试。
 - 开发与使用：[docs/开发文档.md](docs/开发文档.md)。

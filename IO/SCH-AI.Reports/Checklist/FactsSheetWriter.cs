@@ -122,7 +122,7 @@ public static class FactsSheetWriter
         {
             for (var column = 0; column < values.Length; column++)
             {
-                sheet.Cell(row, column + 1).Value = values[column];
+                ReportText.Set(sheet.Cell(row, column + 1), values[column]);
             }
             row++;
             count++;

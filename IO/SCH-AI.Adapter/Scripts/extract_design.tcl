@@ -63,6 +63,7 @@ set gPinsFile [open [file join $gOut pins.jsonl] w]
 set gNetsFile [open [file join $gOut nets.jsonl] w]
 set gErrorsFile [open [file join $gOut errors.jsonl] w]
 set gAnnotationsFile [open [file join $gOut annotations.jsonl] w]
+set gGraphicsFile [open [file join $gOut graphics.jsonl] w]
 fconfigure $gDesignFile -encoding utf-8
 fconfigure $gPagesFile -encoding utf-8
 fconfigure $gComponentsFile -encoding utf-8
@@ -70,6 +71,7 @@ fconfigure $gPinsFile -encoding utf-8
 fconfigure $gNetsFile -encoding utf-8
 fconfigure $gErrorsFile -encoding utf-8
 fconfigure $gAnnotationsFile -encoding utf-8
+fconfigure $gGraphicsFile -encoding utf-8
 
 set gNull "NULL"
 set gStatus [DboState]
@@ -254,6 +256,395 @@ proc is_ground_net {name} {
     return [regexp -nocase {(GND|VSS|AGND|DGND|PGND|EARTH)} $name]
 }
 
+# Geometry export for the schematic viewer. Coordinates are DBO document units
+# (1 unit = 1/DocUnitsPerInch inch). Page raw sizes are reported in 1/1000 of the
+# paper unit (mil for inch pages, micrometre for metric pages) and are normalized
+# by the reader.
+proc point_xy {point} {
+    if {$point eq $::gNull} {
+        return [list 0 0]
+    }
+    return [list [DboTclHelper_sGetCPointX $point] [DboTclHelper_sGetCPointY $point]]
+}
+
+# Returns {x1 y1 x2 y2} for an object's bounding box, or an empty list.
+# Some DBO getters take the state argument and some do not; try both.
+proc rect_points {object} {
+    set rect $::gNull
+    catch { set rect [$object GetBoundingBox $::gStatus] }
+    if {$rect eq $::gNull} {
+        catch { set rect [$object GetBoundingBox] }
+    }
+    if {$rect eq $::gNull} {
+        return ""
+    }
+    set topLeft [DboTclHelper_sGetCRectTopLeft $rect]
+    set bottomRight [DboTclHelper_sGetCRectBottomRight $rect]
+    return [list \
+        [DboTclHelper_sGetCPointX $topLeft] \
+        [DboTclHelper_sGetCPointY $topLeft] \
+        [DboTclHelper_sGetCPointX $bottomRight] \
+        [DboTclHelper_sGetCPointY $bottomRight]]
+}
+
+proc get_title_string {titleBlock method} {
+    set value [DboTclHelper_sMakeCString]
+    if {[catch {$titleBlock $method $value} error]} {
+        return ""
+    }
+    return [DboTclHelper_sGetConstCharPtr $value]
+}
+
+proc export_page_graphics {page pageName} {
+    set partCount 0
+    # Wires: exact polylines with net association.
+    if {[catch {
+        set wireIter [$page NewWiresIter $::gStatus]
+        set wire [$wireIter NextWire $::gStatus]
+        while {$wire ne $::gNull} {
+            set isBus 0
+            set typeCode 0
+            catch { set typeCode [$wire GetObjectType] }
+            if {$typeCode == $::DboBaseObject_WIRE_BUS} {
+                set isBus 1
+            }
+            set pointCount 0
+            catch { set pointCount [$wire GetPointCount $::gStatus] }
+            set points [list]
+            for {set i 0} {$i < $pointCount} {incr i} {
+                set point [$wire GetPoint $i $::gStatus]
+                if {$point eq $::gNull} { continue }
+                lappend points [list [DboTclHelper_sGetCPointX $point] [DboTclHelper_sGetCPointY $point]]
+            }
+            if {[llength $points] >= 2} {
+                set pointsJson [list]
+                foreach point $points {
+                    lappend pointsJson [json::write array [lindex $point 0] [lindex $point 1]]
+                }
+                set lineWidth 0
+                catch { set lineWidth [$wire GetLineWidth $::gStatus] }
+                set lineStyle 0
+                catch { set lineStyle [$wire GetLineStyle $::gStatus] }
+                set netKey ""
+                set netName ""
+                set net [$wire GetNet $::gStatus]
+                if {$net ne $::gNull} {
+                    catch {
+                        set netId [$net GetId $::gStatus]
+                        set netKey "net_$netId"
+                    }
+                    set netName [get_string $net GetNetName]
+                    if {$netName eq ""} {
+                        set netName [get_string $net GetName]
+                    }
+                }
+                write_json_line $::gGraphicsFile [json::write object \
+                    kind [jstr "wire"] \
+                    page [jstr $pageName] \
+                    points [json::write array {*}$pointsJson] \
+                    netKey [jstr $netKey] \
+                    netName [jstr $netName] \
+                    lineWidth $lineWidth \
+                    lineStyle $lineStyle \
+                    isBus [jbool $isBus]]
+                # Junctions render as connection dots.
+                if {[catch {
+                    set junctionIter [$wire NewJunctionsIter $::gStatus]
+                    set junction [$junctionIter NextJunction $::gStatus]
+                    while {$junction ne $::gNull} {
+                        write_json_line $::gGraphicsFile [json::write object \
+                            kind [jstr "junction"] \
+                            page [jstr $pageName] \
+                            x [DboTclHelper_sGetCPointX $junction] \
+                            y [DboTclHelper_sGetCPointY $junction]]
+                        set junction [$junctionIter NextJunction $::gStatus]
+                    }
+                } junctionError]} {
+                    write_json_line $::gErrorsFile [json::write object \
+                        kind [jstr "junction"] page [jstr $pageName] message [jstr $junctionError]]
+                }
+                # Net name labels attached to wires.
+                if {[catch {
+                    set aliasIter [$wire NewAliasesIter $::gStatus]
+                    set alias [$aliasIter NextAlias $::gStatus]
+                    while {$alias ne $::gNull} {
+                        set aliasName [get_string $alias GetName]
+                        set displayName [get_string $alias GetDisplayName]
+                        if {$displayName eq ""} {
+                            set displayName $aliasName
+                        }
+                        if {$aliasName ne ""} {
+                            set location [point_xy [$alias GetLocation $::gStatus]]
+                            set rotation 0
+                            catch { set rotation [$alias GetRotation $::gStatus] }
+                            write_json_line $::gGraphicsFile [json::write object \
+                                kind [jstr "alias"] \
+                                page [jstr $pageName] \
+                                name [jstr $aliasName] \
+                                displayName [jstr $displayName] \
+                                netKey [jstr $netKey] \
+                                x [lindex $location 0] \
+                                y [lindex $location 1] \
+                                rotation $rotation]
+                        }
+                        set alias [$aliasIter NextAlias $::gStatus]
+                    }
+                } aliasError]} {
+                    write_json_line $::gErrorsFile [json::write object \
+                        kind [jstr "alias"] page [jstr $pageName] message [jstr $aliasError]]
+                }
+            }
+            set wire [$wireIter NextWire $::gStatus]
+        }
+        delete_DboPageWiresIter $wireIter
+    } wireError]} {
+        write_json_line $::gErrorsFile [json::write object \
+            kind [jstr "wire-graphics"] page [jstr $pageName] message [jstr $wireError]]
+    }
+
+    # Power/ground global symbols.
+    if {[catch {
+        set globalIter [$page NewGlobalsIter $::gStatus]
+        set global [$globalIter NextGlobal $::gStatus]
+        while {$global ne $::gNull} {
+            set name [get_string $global GetName]
+            set netName ""
+            set net [$global GetNet $::gStatus]
+            if {$net ne $::gNull} {
+                set netName [get_string $net GetNetName]
+                if {$netName eq ""} {
+                    set netName [get_string $net GetName]
+                }
+            }
+            set location [point_xy [$global GetLocation $::gStatus]]
+            set rotation 0
+            catch { set rotation [$global GetRotation $::gStatus] }
+            set mirror 0
+            catch { set mirror [$global GetMirror $::gStatus] }
+            write_json_line $::gGraphicsFile [json::write object \
+                kind [jstr "global"] \
+                page [jstr $pageName] \
+                name [jstr $name] \
+                netName [jstr $netName] \
+                x [lindex $location 0] \
+                y [lindex $location 1] \
+                rotation $rotation \
+                mirror [jbool $mirror]]
+            set global [$globalIter NextGlobal $::gStatus]
+        }
+        delete_DboPageGlobalsIter $globalIter
+    } globalError]} {
+        write_json_line $::gErrorsFile [json::write object \
+            kind [jstr "global-graphics"] page [jstr $pageName] message [jstr $globalError]]
+    }
+
+    # Off-page connectors.
+    if {[catch {
+        set offPageIter [$page NewOffPageConnectorsIter $::gStatus $::IterDefs_ALL]
+        set offPage [$offPageIter NextOffPageConnector $::gStatus]
+        while {$offPage ne $::gNull} {
+            set name [get_string $offPage GetName]
+            set location [point_xy [$offPage GetLocation $::gStatus]]
+            set rotation 0
+            catch { set rotation [$offPage GetRotation $::gStatus] }
+            set mirror 0
+            catch { set mirror [$offPage GetMirror $::gStatus] }
+            write_json_line $::gGraphicsFile [json::write object \
+                kind [jstr "offpage"] \
+                page [jstr $pageName] \
+                name [jstr $name] \
+                x [lindex $location 0] \
+                y [lindex $location 1] \
+                rotation $rotation \
+                mirror [jbool $mirror]]
+            set offPage [$offPageIter NextOffPageConnector $::gStatus]
+        }
+        delete_DboPageOffPageConnectorsIter $offPageIter
+    } offPageError]} {
+        write_json_line $::gErrorsFile [json::write object \
+            kind [jstr "offpage-graphics"] page [jstr $pageName] message [jstr $offPageError]]
+    }
+
+    # Bus entries: diagonal taps between scalar wires and bus wires.
+    if {[catch {
+        set busEntryIter [$page NewBusEntriesIter $::gStatus]
+        set busEntry [$busEntryIter NextBusEntry $::gStatus]
+        while {$busEntry ne $::gNull} {
+            set startPoint [point_xy [$busEntry GetEntryPoint $::gStatus]]
+            set endPoint [point_xy [$busEntry GetEndPoint $::gStatus]]
+            write_json_line $::gGraphicsFile [json::write object \
+                kind [jstr "busentry"] \
+                page [jstr $pageName] \
+                x1 [lindex $startPoint 0] \
+                y1 [lindex $startPoint 1] \
+                x2 [lindex $endPoint 0] \
+                y2 [lindex $endPoint 1]]
+            set busEntry [$busEntryIter NextBusEntry $::gStatus]
+        }
+        delete_DboPageBusEntriesIter $busEntryIter
+    } busEntryError]} {
+        write_json_line $::gErrorsFile [json::write object \
+            kind [jstr "busentry-graphics"] page [jstr $pageName] message [jstr $busEntryError]]
+    }
+
+    # Comment graphics: freehand annotations the designer placed on the page
+    # (text notes, lines, boxes, ellipses, arcs, polylines, polygons).
+    if {[catch {
+        set commentIter [$page NewCommentGraphicsIter $::gStatus]
+        set graphic [$commentIter NextCommentGraphic $::gStatus]
+        while {$graphic ne $::gNull} {
+            if {[catch {
+            set typeCode [$graphic GetObjectType]
+            if {$typeCode == $::DboBaseObject_GRAPHIC_COMMENTTEXT_INST} {
+                set textInst [DboGraphicInstanceToDboGraphicCommentTextInst $graphic]
+                if {$textInst ne $::gNull} {
+                    set definition [$textInst GetDboCommentText]
+                    if {$definition ne $::gNull} {
+                        set textValue [get_string $definition GetText]
+                        set location [point_xy [$definition GetLocation $::gStatus]]
+                        if {$textValue ne ""} {
+                            set rotation 0
+                            catch { set rotation [$textInst GetRotation $::gStatus] }
+                            write_json_line $::gGraphicsFile [json::write object \
+                                kind [jstr "cg-text"] \
+                                page [jstr $pageName] \
+                                text [jstr $textValue] \
+                                x [lindex $location 0] \
+                                y [lindex $location 1] \
+                                rotation $rotation]
+                        }
+                    }
+                }
+            } elseif {$typeCode == $::DboBaseObject_GRAPHIC_LINE_INST} {
+                set lineInst [DboGraphicInstanceToDboGraphicLineInst $graphic]
+                if {$lineInst ne $::gNull} {
+                    set definition [$lineInst GetDboLine]
+                    if {$definition ne $::gNull} {
+                        set startPoint [point_xy [$definition GetStart $::gStatus]]
+                        set endPoint [point_xy [$definition GetEnd $::gStatus]]
+                        write_json_line $::gGraphicsFile [json::write object \
+                            kind [jstr "cg-line"] \
+                            page [jstr $pageName] \
+                            x1 [lindex $startPoint 0] \
+                            y1 [lindex $startPoint 1] \
+                            x2 [lindex $endPoint 0] \
+                            y2 [lindex $endPoint 1]]
+                    }
+                }
+            } elseif {$typeCode == $::DboBaseObject_GRAPHIC_BOX_INST} {
+                set boxInst [DboGraphicInstanceToDboGraphicBoxInst $graphic]
+                if {$boxInst ne $::gNull} {
+                    set definition [$boxInst GetDboBox]
+                    if {$definition ne $::gNull} {
+                        set upperLeft [point_xy [$definition GetUpperLeft $::gStatus]]
+                        set lowerRight [point_xy [$definition GetLowerRight $::gStatus]]
+                        write_json_line $::gGraphicsFile [json::write object \
+                            kind [jstr "cg-box"] \
+                            page [jstr $pageName] \
+                            x1 [lindex $upperLeft 0] \
+                            y1 [lindex $upperLeft 1] \
+                            x2 [lindex $lowerRight 0] \
+                            y2 [lindex $lowerRight 1]]
+                    }
+                }
+            } elseif {$typeCode == $::DboBaseObject_GRAPHIC_ELLIPSE_INST} {
+                set ellipseInst [DboGraphicInstanceToDboGraphicEllipseInst $graphic]
+                if {$ellipseInst ne $::gNull} {
+                    # DboEllipse::GetBoundingBox takes no state argument (verified on SPB 17.4).
+                    set boundingBox [$ellipseInst GetBoundingBox]
+                    set topLeft [DboTclHelper_sGetCRectTopLeft $boundingBox]
+                    set bottomRight [DboTclHelper_sGetCRectBottomRight $boundingBox]
+                    write_json_line $::gGraphicsFile [json::write object \
+                        kind [jstr "cg-ellipse"] \
+                        page [jstr $pageName] \
+                        x1 [DboTclHelper_sGetCPointX $topLeft] \
+                        y1 [DboTclHelper_sGetCPointY $topLeft] \
+                        x2 [DboTclHelper_sGetCPointX $bottomRight] \
+                        y2 [DboTclHelper_sGetCPointY $bottomRight]]
+                }
+            } elseif {$typeCode == $::DboBaseObject_GRAPHIC_ARC_INST} {
+                set arcInst [DboGraphicInstanceToDboGraphicArcInst $graphic]
+                if {$arcInst ne $::gNull} {
+                    set definition [$arcInst GetDboArc]
+                    if {$definition ne $::gNull} {
+                        set startPoint [point_xy [$definition GetStart $::gStatus]]
+                        set endPoint [point_xy [$definition GetEnd $::gStatus]]
+                        # Bounding box refines arc reconstruction; the state argument is
+                        # optional on some versions, so fall back to endpoints only.
+                        set arcBox ""
+                        catch { set arcBox [rect_points $definition] }
+                        if {[llength $arcBox] == 4} {
+                            set boxJson [list \
+                                [json::write array [lindex $arcBox 0] [lindex $arcBox 1]] \
+                                [json::write array [lindex $arcBox 2] [lindex $arcBox 3]]]
+                            write_json_line $::gGraphicsFile [json::write object \
+                                kind [jstr "cg-arc"] \
+                                page [jstr $pageName] \
+                                x1 [lindex $startPoint 0] \
+                                y1 [lindex $startPoint 1] \
+                                x2 [lindex $endPoint 0] \
+                                y2 [lindex $endPoint 1] \
+                                bbox [json::write array {*}$boxJson]]
+                        } else {
+                            write_json_line $::gGraphicsFile [json::write object \
+                                kind [jstr "cg-arc"] \
+                                page [jstr $pageName] \
+                                x1 [lindex $startPoint 0] \
+                                y1 [lindex $startPoint 1] \
+                                x2 [lindex $endPoint 0] \
+                                y2 [lindex $endPoint 1]]
+                        }
+                    }
+                }
+            } elseif {$typeCode == $::DboBaseObject_GRAPHIC_POLYLINE_INST || $typeCode == $::DboBaseObject_GRAPHIC_POLYGON_INST} {
+                set closed [expr {$typeCode == $::DboBaseObject_GRAPHIC_POLYGON_INST}]
+                if {$closed} {
+                    set polyInst [DboGraphicInstanceToDboGraphicPolygonInst $graphic]
+                } else {
+                    set polyInst [DboGraphicInstanceToDboGraphicPolylineInst $graphic]
+                }
+                if {$polyInst ne $::gNull} {
+                    if {$closed} {
+                        set definition [$polyInst GetDboPolygon]
+                    } else {
+                        set definition [$polyInst GetDboPolyline]
+                    }
+                    if {$definition ne $::gNull} {
+                        set pointsJson [list]
+                        catch {
+                            set pointIter [$definition NewPointsIter $::gStatus]
+                            set point [$pointIter NextPoint $::gStatus]
+                            while {$point ne $::gNull} {
+                                lappend pointsJson [json::write array \
+                                    [DboTclHelper_sGetCPointX $point] \
+                                    [DboTclHelper_sGetCPointY $point]]
+                                set point [$pointIter NextPoint $::gStatus]
+                            }
+                        }
+                        if {[llength $pointsJson] >= 2} {
+                            write_json_line $::gGraphicsFile [json::write object \
+                                kind [jstr "cg-poly"] \
+                                page [jstr $pageName] \
+                                closed [jbool $closed] \
+                                points [json::write array {*}$pointsJson]]
+                        }
+                    }
+                }
+            }
+            } graphicError]} {
+                # One unsupported graphic must not abort the rest of the page.
+                write_json_line $::gErrorsFile [json::write object \
+                    kind [jstr "comment-graphic"] page [jstr $pageName] message [jstr $graphicError]]
+            }
+            set graphic [$commentIter NextCommentGraphic $::gStatus]
+        }
+        delete_DboPageCommentGraphicsIter $commentIter
+    } commentGraphicsError]} {
+        write_json_line $::gErrorsFile [json::write object \
+            kind [jstr "comment-graphics"] page [jstr $pageName] message [jstr $commentGraphicsError]]
+    }
+}
+
 proc process_page {page pageNumber} {
     set pageName [get_string $page GetName]
     # Read comment text using the same Dbo interfaces as Cadence capFindAndReplace.
@@ -287,13 +678,72 @@ proc process_page {page pageNumber} {
     catch {set wireCount [$page GetWireCount $::gStatus]}
     catch {set pageNetCount [$page GetNetCount $::gStatus]}
 
+    # Page paper geometry. Raw sizes are 1/1000 of the paper unit; the reader
+    # converts them to DBO coordinates using isMetric/docUnitsPerInch.
+    set pageWidth 0
+    set pageHeight 0
+    set isMetric 0
+    set docUnitsPerInch 0
+    catch {set pageWidth [$page GetPageWidth]}
+    catch {set pageHeight [$page GetPageHeight]}
+    catch {set isMetric [$page GetIsMetric]}
+    catch {set docUnitsPerInch [$page GetDocUnitsPerInch]}
+    set titlePageName ""
+    set titlePageNumber 0
+    set titleDesignName ""
+    set titleSchematicName ""
+    set titlePageSize ""
+    set pageModifyDate 0
+    set pageCreateDate 0
+    catch {
+        set titleIter [$page NewTitleBlocksIter $::gStatus]
+        set title [$titleIter NextTitleBlock $::gStatus]
+        if {$title ne $::gNull} {
+            set titlePageName [get_title_string $title GetPageName]
+            set titleDesignName [get_title_string $title GetDesignName]
+            set titleSchematicName [get_title_string $title GetSchematicName]
+            set titlePageSize [get_title_string $title GetPageSize]
+            catch {set titlePageNumber [$title GetPageNumber $::gStatus]}
+            catch {set pageModifyDate [$title GetPageModifyDate $::gStatus]}
+            catch {set pageCreateDate [$title GetPageCreateDate $::gStatus]}
+        }
+        delete_DboPageTitleBlocksIter $titleIter
+    }
+
+    # Grid reference labels around the page border (OrCAD style A/B/C + 1/2/3).
+    set horizontalLabelCount 0
+    set verticalLabelCount 0
+    set horizontalLabelIsChar 0
+    set verticalLabelIsChar 0
+    catch {set horizontalLabelCount [$page GetHorizontalLabelCount $::gStatus]}
+    catch {set verticalLabelCount [$page GetVerticalLabelCount $::gStatus]}
+    catch {set horizontalLabelIsChar [$page GetHorizontalLabelIsChar $::gStatus]}
+    catch {set verticalLabelIsChar [$page GetVerticalLabelIsChar $::gStatus]}
+
     write_json_line $::gPagesFile [json::write object \
         pageKey [jstr $pageName] \
         name [jstr $pageName] \
         number $pageNumber \
         partCount $partCount \
         wireCount $wireCount \
-        netCount $pageNetCount]
+        netCount $pageNetCount \
+        pageWidthRaw $pageWidth \
+        pageHeightRaw $pageHeight \
+        isMetric [jbool $isMetric] \
+        docUnitsPerInch $docUnitsPerInch \
+        titlePageName [jstr $titlePageName] \
+        titlePageNumber $titlePageNumber \
+        titleDesignName [jstr $titleDesignName] \
+        titleSchematicName [jstr $titleSchematicName] \
+        titlePageSize [jstr $titlePageSize] \
+        pageModifyDate $pageModifyDate \
+        pageCreateDate $pageCreateDate \
+        horizontalLabelCount $horizontalLabelCount \
+        verticalLabelCount $verticalLabelCount \
+        horizontalLabelIsChar [jbool $horizontalLabelIsChar] \
+        verticalLabelIsChar [jbool $verticalLabelIsChar]]
+
+    export_page_graphics $page $pageName
 
     set partIter [$page NewPartInstsIter $::gStatus]
     set part [$partIter NextPartInst $::gStatus]
@@ -358,6 +808,20 @@ proc process_page {page pageNumber} {
         }
 
         set componentKey "$pageName|$refDes|$occurrencePath"
+        # Bounding box in page coordinates, used by the schematic viewer.
+        set bboxX1 [get_point_x $part]
+        set bboxY1 [get_point_y $part]
+        set bboxX2 $bboxX1
+        set bboxY2 $bboxY1
+        catch {
+            set bbox [$part GetOffsetBoundingBox $::gStatus]
+            set topLeft [DboTclHelper_sGetCRectTopLeft $bbox]
+            set bottomRight [DboTclHelper_sGetCRectBottomRight $bbox]
+            set bboxX1 [DboTclHelper_sGetCPointX $topLeft]
+            set bboxY1 [DboTclHelper_sGetCPointY $topLeft]
+            set bboxX2 [DboTclHelper_sGetCPointX $bottomRight]
+            set bboxY2 [DboTclHelper_sGetCPointY $bottomRight]
+        }
         write_json_line $::gComponentsFile [json::write object \
             componentKey [jstr $componentKey] \
             refDes [jstr $refDes] \
@@ -376,6 +840,10 @@ proc process_page {page pageNumber} {
             locationY [get_point_y $part] \
             rotation $rotation \
             mirrored [jbool $mirror] \
+            bboxX1 $bboxX1 \
+            bboxY1 $bboxY1 \
+            bboxX2 $bboxX2 \
+            bboxY2 $bboxY2 \
             properties $propertiesJson]
 
         for {set pinIndex 0} {$pinIndex < $pinCount} {incr pinIndex} {
@@ -499,6 +967,7 @@ if {[catch {
     close $gNetsFile
     close $gErrorsFile
     close $gAnnotationsFile
+    close $gGraphicsFile
     exit 3
 }
 
@@ -511,6 +980,7 @@ if {$design eq $gNull} {
     close $gNetsFile
     close $gErrorsFile
     close $gAnnotationsFile
+    close $gGraphicsFile
     exit 3
 }
 
@@ -535,7 +1005,7 @@ while {$view ne $gNull} {
         if {[catch {
             process_page $page $pageNumber
         } pageError]} {
-            write_json_line $gErrorsFile [json::write object \
+            write_json_line $::gErrorsFile [json::write object \
                 kind [jstr "page"] \
                 pageNumber $pageNumber \
                 message [jstr $pageError]]
@@ -576,6 +1046,7 @@ close $gPinsFile
 close $gNetsFile
 close $gErrorsFile
 close $gAnnotationsFile
+close $gGraphicsFile
 
 DboTclHelper_sReleaseAllCreatedPtrs
 exit 0

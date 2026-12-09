@@ -2,6 +2,7 @@ namespace SchAi.Core.Models;
 
 public sealed class DesignModel
 {
+    public List<Dictionary<string, System.Text.Json.JsonElement>> ExtractionErrors { get; set; } = new();
     public List<SchematicAnnotation> Annotations { get; set; } = new();
     public string SourceKind { get; set; } = string.Empty;
     public string ExtractionConfidence { get; set; } = string.Empty;
@@ -98,6 +99,7 @@ public sealed class PinModel
 
 public sealed class NetModel
 {
+    public List<string> Pages { get; set; } = new();
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;

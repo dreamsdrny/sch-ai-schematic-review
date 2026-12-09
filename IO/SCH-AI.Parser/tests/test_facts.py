@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import pytest
+
 from schai_parser.analysis import analyze
-from schai_parser.facts import extract_facts
+from schai_parser.facts import extract_facts, is_regulator
 from schai_parser.models import (
     ComponentModel,
     DesignModel,
@@ -193,3 +195,58 @@ def test_fact_findings_via_analyze() -> None:
     assert "PWR-002" not in rule_ids
     assert "CON-001" in rule_ids
     assert "RST-001" not in rule_ids
+
+
+@pytest.mark.parametrize("part", ["LM358", "LM393", "TPS22918", "MP1234", "ADC_CONVERTER"])
+def test_non_regulators_not_inferred_from_vendor_prefix(part):
+    assert not is_regulator(ComponentModel(ref_des="U1", value=part, is_ic=True))
+
+
+@pytest.mark.parametrize("part", ["LM317", "AMS1117-3.3", "TPS7A4700", "MP1584EN", "BUCK REGULATOR"])
+def test_known_regulator_or_explicit_type(part):
+    assert is_regulator(ComponentModel(ref_des="U1", value=part, is_ic=True))
+
+
+def test_lm358_does_not_hide_missing_power_source():
+    model = _model()
+    model.components[0].value = "LM358"
+    facts = extract_facts(model)
+    assert facts.power_rails[0].source_refs == []
+    finding = next(f for f in analyze(model, facts).findings if f.rule_id == "PWR-001")
+    assert finding.net_id == "d:NET:VDD_3V3"
+
+
+def test_all_fact_finding_references_are_real_model_ids_and_old_facts_resolve():
+    model = _model()
+    model.pins = [p for p in model.pins if p.component_id != "d:X1"]
+    model.components.append(ComponentModel(id="d:TP3", ref_des="TP3", page="P1"))
+    model.pins.append(_pin("d:U1", "U1", "10", "TDI", "", ""))
+    model.components = [c for c in model.components if c.ref_des != "R1"]
+    facts = extract_facts(model)
+    for legacy in (False, True):
+        if legacy:
+            for item in [*facts.power_rails, *facts.resets]:
+                item.net_id = ""
+            for item in [*facts.clocks, *facts.connectors]:
+                item.component_id = ""
+        findings = analyze(model, facts).findings
+        assert {"PWR-001", "CLK-001", "CON-001", "RST-001", "TP-001", "JTAG-001"} <= {f.rule_id for f in findings}
+        net_ids = {n.id for n in model.nets}
+        component_ids = {c.id for c in model.components}
+        pin_ids = {p.id for p in model.pins}
+        assert all(f.net_id is None or f.net_id in net_ids for f in findings)
+        assert all(f.component_id is None or f.component_id in component_ids for f in findings)
+        assert all(f.pin_id is None or f.pin_id in pin_ids for f in findings)
+        assert next(f for f in findings if f.rule_id == "CLK-001").component_id == "d:X1"
+        assert next(f for f in findings if f.rule_id == "CON-001").component_id == "d:J1"
+
+
+def test_connector_is_not_a_decoupling_capacitor():
+    model = _model()
+    model.components[1].ref_des = "CN1"
+    for net in model.nets:
+        for member in net.members:
+            if member.component_id == "d:C1":
+                member.ref_des = "CN1"
+    assert not extract_facts(model).power_rails[0].decoupling_caps
+    assert any(f.rule_id == "IC-003" for f in analyze(model).findings)

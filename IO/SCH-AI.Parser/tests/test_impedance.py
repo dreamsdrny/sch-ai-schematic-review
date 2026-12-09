@@ -226,10 +226,52 @@ def test_impedance_in_network_naming_detected_with_project_condition():
 
 def test_actual_clock_annotation_drives_control_without_fabricating_required_ohms():
     design = model("CUSTOM", annotation="CUSTOM design clock 80MHz")
-    net = classify(design).nets[0]
+    report = classify(design)
+    net = report.nets[0]
     assert net.signal_clock_mhz == 80
     assert net.impedance_control and net.impedance_check == "Unknown"
     assert not net.expected_impedance
+    assert report.summary["highSpeedCount"] == 1
+    assert report.summary["impedanceControlCount"] == 1
+    assert design.nets[0].is_high_speed and design.nets[0].impedance_control
+
+
+def test_cli_persists_final_flags_counts_and_ids(tmp_path):
+    raw, output = tmp_path / "raw", tmp_path / "model"
+    raw.mkdir()
+    (raw / "design.json").write_text('{"name":"regression"}')
+    (raw / "nets.jsonl").write_text(json.dumps({"netKey": "custom", "displayName": "CUSTOM", "page": "P1"}))
+    (raw / "annotations.jsonl").write_text(json.dumps({"text": "CUSTOM design clock 80MHz", "page": "P1"}))
+    assert main(["--raw", str(raw), "--out", str(output), "--design-id", "regression"]) == 0
+    design = json.loads((output / "design.json").read_text(encoding="utf-8"))
+    report = json.loads((output / "highspeed.json").read_text(encoding="utf-8"))
+    assert report["summary"]["highSpeedCount"] == sum(n["isHighSpeed"] for n in report["nets"]) == 1
+    assert design["nets"][0]["isHighSpeed"] == report["nets"][0]["isHighSpeed"]
+    assert design["nets"][0]["id"] == report["nets"][0]["netId"]
+
+
+def test_reviewed_annotation_binding_is_case_insensitive():
+    design = model()
+    design.annotations = [SchematicAnnotation(text="100 Ohm", page="P1", source="pdf-reviewed",
+        net_names=["lvds_p"], human_reviewed=True)]
+    assert classify(design).nets[0].impedance_check == "Match"
+
+
+def test_reclassification_clears_old_high_speed_flags():
+    design = model("CUSTOM", annotation="CUSTOM design clock 80MHz")
+    assert classify(design).summary["highSpeedCount"] == 1
+    design.annotations[0].text = "CUSTOM design clock 25MHz"
+    assert classify(design).summary["highSpeedCount"] == 0
+    assert not design.nets[0].is_high_speed
+
+
+def test_connector_facts_use_final_custom_net_flag():
+    from schai_parser.facts import extract_facts
+    design = model("CUSTOM", annotation="CUSTOM design clock 80MHz")
+    design.components = [ComponentModel(id="c1", ref_des="J1", pin_count=1, page="P1")]
+    design.pins = [PinModel(id="p1", component_id="c1", ref_des="J1", net_id="n1", page="P1")]
+    classify(design)
+    assert extract_facts(design).connectors[0].high_speed_nets == ["CUSTOM"]
 
 
 def test_numeric_property_and_separate_tolerance():

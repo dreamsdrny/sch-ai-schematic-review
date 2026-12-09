@@ -23,9 +23,14 @@ public partial class MainWindow
     private void Zoom_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (UiScale is null || ZoomBox?.SelectedItem is not ComboBoxItem item) return;
-        var scale = double.Parse(item.Tag.ToString()!, CultureInfo.InvariantCulture);
+        if (!double.TryParse(item.Tag?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var scale)) return;
         UiScale.ScaleX = scale;
         UiScale.ScaleY = scale;
+        if (_appearanceReady && !_applyingAppearance)
+        {
+            _preferences.Zoom = scale;
+            SaveAppearance();
+        }
     }
 
     private void Navigation_Changed(object sender, SelectionChangedEventArgs e)

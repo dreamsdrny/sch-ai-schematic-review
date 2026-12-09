@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using SchAi.Core.Services;
 
 namespace SchAi.Data.Workspace;
 
@@ -11,6 +12,10 @@ public sealed partial class WorkspacePaths
         string? runId = null)
     {
         RootPath = Path.GetFullPath(rootPath);
+        foreach (var segment in new[] { projectId, designId, runId })
+            if (segment is not null && (segment.Length > 180 || segment is "." or ".." || segment != SanitizeSegment(segment) ||
+                Path.IsPathRooted(segment) || Regex.IsMatch(segment, @"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", RegexOptions.IgnoreCase)))
+                throw new ArgumentException("工作区 ID 必须是安全的单个目录名称。");
         ProjectId = projectId;
         DesignId = designId;
         RunId = runId;
@@ -21,33 +26,34 @@ public sealed partial class WorkspacePaths
     public string? DesignId { get; }
     public string? RunId { get; }
 
-    public string ProjectsRoot => Path.Combine(RootPath, "projects");
+    private string Safe(params string[] segments) => PathBoundary.RequireWithin(RootPath, Path.Combine(segments));
+    public string ProjectsRoot => Safe(RootPath, "projects");
     public string ProjectRoot => ProjectId is null
         ? ProjectsRoot
-        : Path.Combine(ProjectsRoot, ProjectId);
-    public string ProjectManifestPath => Path.Combine(ProjectRoot, "project.json");
-    public string ProjectDesignsRoot => Path.Combine(ProjectRoot, "designs");
-    public string ProjectLogsRoot => Path.Combine(ProjectRoot, "logs");
+        : Safe(ProjectsRoot, ProjectId);
+    public string ProjectManifestPath => Safe(ProjectRoot, "project.json");
+    public string ProjectDesignsRoot => Safe(ProjectRoot, "designs");
+    public string ProjectLogsRoot => Safe(ProjectRoot, "logs");
 
     public string DesignRoot => DesignId is null
         ? ProjectDesignsRoot
-        : Path.Combine(ProjectDesignsRoot, DesignId);
-    public string DesignManifestPath => Path.Combine(DesignRoot, "design.json");
-    public string RawRoot => Path.Combine(DesignRoot, "raw");
+        : Safe(ProjectDesignsRoot, DesignId);
+    public string DesignManifestPath => Safe(DesignRoot, "design.json");
+    public string RawRoot => Safe(DesignRoot, "raw");
     public string ExtractRoot => RunId is null
-        ? Path.Combine(DesignRoot, "extract")
-        : Path.Combine(DesignRoot, "extract", RunId);
+        ? Safe(DesignRoot, "extract")
+        : Safe(DesignRoot, "extract", RunId);
     public string ModelRoot => RunId is null
-        ? Path.Combine(DesignRoot, "model")
-        : Path.Combine(DesignRoot, "model", RunId);
+        ? Safe(DesignRoot, "model")
+        : Safe(DesignRoot, "model", RunId);
     public string ChecksRoot => RunId is null
-        ? Path.Combine(DesignRoot, "checks")
-        : Path.Combine(DesignRoot, "checks", RunId);
-    public string ExportsRoot => Path.Combine(DesignRoot, "exports");
+        ? Safe(DesignRoot, "checks")
+        : Safe(DesignRoot, "checks", RunId);
+    public string ExportsRoot => Safe(DesignRoot, "exports");
 
-    public string DesignJsonPath => Path.Combine(ModelRoot, "design.json");
-    public string AnalysisJsonPath => Path.Combine(ModelRoot, "analysis.json");
-    public string ChecklistResultJsonPath => Path.Combine(ChecksRoot, "checklist-results.json");
+    public string DesignJsonPath => Safe(ModelRoot, "design.json");
+    public string AnalysisJsonPath => Safe(ModelRoot, "analysis.json");
+    public string ChecklistResultJsonPath => Safe(ChecksRoot, "checklist-results.json");
 
     public void EnsureRoot() => Directory.CreateDirectory(RootPath);
 
@@ -93,7 +99,8 @@ public sealed partial class WorkspacePaths
     public static string BuildProjectId(string name)
     {
         var slug = SanitizeSegment(name).ToLowerInvariant();
-        return $"{slug}-{DateTime.Now:yyyyMMdd-HHmmss}";
+        if (slug.Length > 100) slug = slug[..100];
+        return $"{slug}-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}";
     }
 
     [GeneratedRegex(@"[<>:""/\\|?*\x00-\x1F]")]

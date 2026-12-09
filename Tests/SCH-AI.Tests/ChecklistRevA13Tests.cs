@@ -118,6 +118,10 @@ public sealed class ChecklistRevA13Tests
         var design = Design();
         design.Components.Add(new ComponentModel { RefDes = "C1", Value = "10nF" });
         Assert.Equal(CheckStatus.Review, Evaluate(82, facts, design).Status);
+        design.Components.Last().Value = "103";
+        Assert.Equal(CheckStatus.Review, Evaluate(82, facts, design).Status);
+        design.Components.Last().Value = "104";
+        Assert.Equal(CheckStatus.Warning, Evaluate(82, facts, design).Status);
     }
 
     [Theory]
@@ -169,6 +173,8 @@ public sealed class ChecklistRevA13Tests
     [InlineData("100K0", false)]
     [InlineData("100K1", true)]
     [InlineData("1M", true)]
+    [InlineData("10m", false)]
+    [InlineData("R100", false)]
     [InlineData("unknown", false)]
     public void HighResistance_ParsesValuesAndFlagsOnlyAbove100k(string value, bool warning)
     {

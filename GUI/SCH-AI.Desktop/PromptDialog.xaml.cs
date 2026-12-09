@@ -1,4 +1,5 @@
 using System.Windows;
+using SchAi.Desktop.Appearance;
 
 namespace SchAi.Desktop;
 
@@ -12,6 +13,7 @@ public partial class PromptDialog : Window
         ValueBox.Text = initialValue;
         Loaded += (_, _) =>
         {
+            Presentation.Refresh(this);
             ValueBox.Focus();
             ValueBox.SelectAll();
         };
@@ -23,7 +25,7 @@ public partial class PromptDialog : Window
     {
         if (string.IsNullOrWhiteSpace(ValueBox.Text))
         {
-            MessageBox.Show(this, "名称不能为空。", "SCH-AI", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, UiText.Get("名称不能为空。"), "SCH-AI", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 

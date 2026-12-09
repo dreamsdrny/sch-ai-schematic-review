@@ -12,6 +12,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .models import DesignModel, HighSpeedNet, HighSpeedReport, SchematicAnnotation
+from .safe_regex import compile_rule, rule_search, MAX_RULES
+from .annotation_index import AnnotationIndex
+from .electrical import net_pages
 
 OHM_UNIT = r"(?:ohms?|Ω|Ω|欧姆)"
 IMP_CONTEXT = re.compile(r"impedance|阻抗|\bZ(?:diff|0)?\b|\bdiff(?:erential)?\b|差分", re.I)
@@ -89,18 +92,22 @@ def load_rules(path: Path | None) -> list[dict]:
         return []
     if not path.is_file():
         raise ValueError(f"阻抗规则文件不存在: {path}")
+    if path.stat().st_size > 1024 * 1024:
+        raise ValueError("阻抗规则文件超过 1MiB。")
     document = json.loads(path.read_text(encoding="utf-8-sig"))
     if document.get("schemaVersion") != "schai/impedance-rules/1.0":
         raise ValueError("阻抗规则 schemaVersion 应为 schai/impedance-rules/1.0。")
     rules = document.get("rules", [])
+    if not isinstance(rules, list) or len(rules) > MAX_RULES:
+        raise ValueError(f"阻抗规则最多 {MAX_RULES} 条。")
     ids = set()
     for rule in rules:
         if not rule.get("id") or rule["id"] in ids or not rule.get("netPattern") or not rule.get("reference"):
             raise ValueError("规则须有唯一 id、netPattern 与 reference（设计要求/手册依据）。")
         ids.add(rule["id"])
-        re.compile(rule["netPattern"], re.I)
+        compile_rule(rule["netPattern"])
         if rule.get("annotationPattern"):
-            re.compile(rule["annotationPattern"], re.I)
+            compile_rule(rule["annotationPattern"])
         if rule.get("topology") not in {"Single-ended", "Differential"}:
             raise ValueError("阻抗规则必须明确 topology: Single-ended 或 Differential。")
         for key in ("targetOhm", "tolerancePercent", "minRateMbps", "maxRateMbps", "minClockMhz", "maxClockMhz"):
@@ -122,11 +129,12 @@ def _mentions(text: str, name: str) -> bool:
 
 
 def _associated(annotation: SchematicAnnotation, net) -> bool:
-    if annotation.page and annotation.page != net.page:
+    if annotation.page and annotation.page not in net_pages(net):
         return False
     names = [net.display_name, net.name, *net.aliases]
     if annotation.net_names:
-        return any(name in annotation.net_names for name in names if name)
+        bound_names = {name.casefold() for name in annotation.net_names}
+        return any(name.casefold() in bound_names for name in names if name)
     return any(_mentions(annotation.text, name) for name in names)
 
 
@@ -148,11 +156,13 @@ def _builtin(out: HighSpeedNet) -> dict | None:
     return None
 
 
-def audit(model: DesignModel, report: HighSpeedReport, rules: list[dict] | None = None) -> None:
+def audit(model: DesignModel, report: HighSpeedReport, rules: list[dict] | None = None, annotation_index=None) -> None:
     rules = rules or []
     used_annotations = set()
+    net_by_id = {n.id: n for n in model.nets}
+    index = annotation_index or AnnotationIndex(model)
     for out in report.nets:
-        net = next((n for n in model.nets if n.id == out.net_id), None)
+        net = net_by_id.get(out.net_id)
         if net is None:
             continue
         props = {re.sub(r"[_\s-]+", " ", k.strip().lower()): v for k, v in net.properties.items()}
@@ -187,29 +197,33 @@ def audit(model: DesignModel, report: HighSpeedReport, rules: list[dict] | None 
                 if data: data_rates.append(data)
                 if clock: clock_rates.append(clock)
                 evidence.append(f"设计速率属性 {key}={props[key]}")
-        scoped_rules = [r for r in rules if re.search(r["netPattern"], net.display_name, re.I) and
-                       (not r.get("pages") or net.page in r["pages"]) and
+        scoped_rules = [r for r in rules if rule_search(r["netPattern"], net.display_name) and
+                       (not r.get("pages") or net_pages(net).intersection(r["pages"])) and
                        (not r.get("signalClass") or r["signalClass"] == out.signal_class)]
-        for index, note in enumerate(model.annotations):
+        note_ids = set(index.notes(net.id))
+        if any(r.get("annotationPattern") for r in scoped_rules):
+            for page in net_pages(net): note_ids.update(index.by_page.get(page, []))
+            note_ids.update(index.by_page.get("", []))
+        for note_id in sorted(note_ids):
+            note = model.annotations[note_id]
             manually_scoped = [r for r in scoped_rules if r.get("annotationPattern") and
-                               (not note.page or note.page == net.page) and
-                               re.search(r["annotationPattern"], note.text, re.I)]
-            if not _associated(note, net) and not manually_scoped:
+                               (not note.page or note.page in net_pages(net)) and
+                                rule_search(r["annotationPattern"], note.text)]
+            if note_id not in index.notes(net.id) and not manually_scoped:
                 continue
             if note.source.startswith("pdf") and not note.human_reviewed:
                 continue
-            mentioned = {n.id for n in model.nets if (not note.page or n.page == note.page) and
-                         any(_mentions(note.text, name) for name in [n.display_name, n.name, *n.aliases] if name)}
-            if not manually_scoped and not note.net_names and len(mentioned) > 1 and len(parse_impedance(note.text)) > 1:
+            mentioned = index.mentioned[note_id]
+            if not manually_scoped and not note.net_names and len(mentioned) > 1 and len(index.parsed[note_id][0]) > 1:
                 # "NET_A 80Ω; NET_B 100Ω" cannot assign all values to both nets.
                 # Keep it visible as an unresolved note rather than fabricate a conflict.
                 evidence.append("多网络/多阻抗注释作用域不明确，待人工绑定拆分")
                 continue
-            used_annotations.add(index)
+            used_annotations.add(note_id)
             explicit_scope = bool(manually_scoped) or bool(note.net_names and note.human_reviewed)
-            parsed = parse_impedance(note.text, property_value=explicit_scope, allow_bare=False)
+            parsed = index.parsed[note_id][bool(explicit_scope)]
             values.extend((v, note.source or "drawing-note") for v in parsed)
-            data, clock = (None, None) if RATING_CONTEXT.search(note.text) else parse_signal_rate(note.text)
+            data, clock = index.rates[note_id]
             if data: data_rates.append(data)
             if clock: clock_rates.append(clock)
             evidence.append(f"图纸注释 {note.text} @{note.page}: {note.evidence}")
@@ -219,7 +233,7 @@ def audit(model: DesignModel, report: HighSpeedReport, rules: list[dict] | None 
                 evidence.append("人工项目作用域绑定: " + "; ".join(r["id"] + " annotationPattern=" + r["annotationPattern"] for r in manually_scoped))
         out.signal_rate_mbps = max(data_rates, default=None)
         out.signal_clock_mhz = max(clock_rates, default=None)
-        if (out.signal_rate_mbps or 0) >= 100 or (out.signal_clock_mhz or 0) >= 50:
+        if (out.signal_rate_mbps or 0) >= report.data_mbps_threshold or (out.signal_clock_mhz or 0) >= report.clock_mhz_threshold:
             out.impedance_control = True
             out.is_high_speed = True
         out.annotated_impedance = " | ".join(dict.fromkeys(v.text for v, _ in values))
@@ -284,7 +298,7 @@ def audit(model: DesignModel, report: HighSpeedReport, rules: list[dict] | None 
         if not candidates and rule:
             out.check_conditions += "; 内置默认值不能替代项目适用规范"
     report.unassigned_annotations = [a for i, a in enumerate(model.annotations) if i not in used_annotations and
-                                     relevant_note(a.text)]
+                                      index.relevant[i]]
     report.summary.update({"impedanceMatchCount": sum(n.impedance_check == "Match" for n in report.nets),
                            "impedanceConflictCount": sum(n.impedance_check == "Conflict" for n in report.nets),
                            "impedanceMissingCount": sum(n.impedance_check == "MissingAnnotation" for n in report.nets),

@@ -23,15 +23,19 @@ from .models import (
     PinModel,
 )
 from .normalizer import is_ground_name, is_power_name, natural_key
+from .electrical import is_reference, differential_pairs, diff_pair_of
 
 PROTECTION_RE = re.compile(r"TVS|ESD|VARISTOR|GDT|SURGE|MOV|SIDACTOR", re.IGNORECASE)
 CLOCK_RE = re.compile(r"CRYSTAL|XTAL|\bOSC|OSCILLATOR|TCXO|VCXO|\bXO\b|CLOCK", re.IGNORECASE)
 OSCILLATOR_RE = re.compile(r"OSC|OSCILLATOR|TCXO|VCXO|\bXO\b", re.IGNORECASE)
 REGULATOR_RE = re.compile(
-    r"LDO|BUCK|BOOST|DCDC|DC-DC|REGULATOR|\bREG\b|PMIC|TPS|MP[0-9]|LM[0-9]|AMS1117|"
-    r"SWITCHER|CONVERTER|DC/DC",
+    r"\b(?:LDO|BUCK|BOOST|DCDC|DC-DC|REGULATOR|REG|PMIC|SWITCHER|DC/DC)\b|"
+    r"\b(?:VOLTAGE|POWER)\s+CONVERTER\b|稳压|降压|升压|电源转换",
     re.IGNORECASE,
 )
+REGULATOR_PART_RE = re.compile(r"\b(?:AMS1117|LM(?:1117|317|337|2596|2576|7805|7812)|"
+                               r"TPS(?:7[AB]\d+|7\d+|54\d+|56\d+)|MP(?:1584|2307))\w*\b", re.I)
+NON_REGULATOR_RE = re.compile(r"\b(?:OP[ -]?AMP|AMPLIFIER|COMPARATOR|ADC|DAC)\b|运放|比较器", re.I)
 DDR_RE = re.compile(r"DDR|LPDDR|SDRAM", re.IGNORECASE)
 ETHERNET_RE = re.compile(r"\bPHY\b|RGMII|RMII|GMII|SGMII|MDIO|MDC|ETHERNET|\bETH\b", re.IGNORECASE)
 RESET_NET_RE = re.compile(r"(?:^|[_\-/])RST(?:$|[_\-/0-9])|RESET|NRST|SYS_RESET|N_RESET", re.IGNORECASE)
@@ -60,15 +64,18 @@ def _text(component: ComponentModel) -> str:
 
 
 def _ref(ref_des: str, prefix: str) -> bool:
-    return bool(ref_des) and ref_des.upper().startswith(prefix)
+    return is_reference(ref_des, prefix)
 
 
 def is_regulator(component: ComponentModel) -> bool:
-    text = _text(component)
+    text = _text(component).replace("_", " ")
+    if NON_REGULATOR_RE.search(text):
+        return False
     if REGULATOR_RE.search(text):
         return True
-    ref = (component.ref_des or "").upper()
-    return ref.startswith("VR") or ref.startswith("U") and component.is_ic and False
+    if REGULATOR_PART_RE.search(" ".join((component.value, component.part_number))):
+        return True
+    return _ref(component.ref_des, "VR")
 
 
 def is_clock(component: ComponentModel) -> bool:
@@ -103,14 +110,6 @@ def voltage_of(name: str) -> str:
     return raw
 
 
-def diff_pair_of(name: str) -> tuple[str, str] | None:
-    upper = (name or "").upper()
-    for positive, negative in DIFF_SUFFIXES:
-        if upper.endswith(positive.upper()):
-            return name[: -len(positive)], "+"
-        if upper.endswith(negative.upper()):
-            return name[: -len(negative)], "-"
-    return None
 
 
 def extract_facts(model: DesignModel) -> DesignFacts:
@@ -130,7 +129,7 @@ def extract_facts(model: DesignModel) -> DesignFacts:
         for member in net.members:
             component = component_by_id.get(member.component_id)
             if component is not None:
-                components_by_net[net.id][component.ref_des] = component
+                components_by_net[net.id][component.id] = component
 
     power_rails = _power_rails(nets, components_by_net)
     connectors = _connectors(components, pins_by_component, net_by_id)
@@ -189,6 +188,7 @@ def _power_rails(
         others = _sorted_refs({c.ref_des for c in members} - known)
         rails.append(
             FactPowerRail(
+                net_id=net.id,
                 net=net.display_name,
                 voltage=voltage_of(net.display_name),
                 source_refs=sources,
@@ -214,12 +214,15 @@ def _connectors(
             continue
         component_pins = pins_by_component.get(component.id, [])
         nets: set[str] = set()
+        high_speed_nets: set[str] = set()
         gnd_pins = 0
         unconnected: list[str] = []
         for pin in component_pins:
             net = net_by_id.get(pin.net_id) if pin.net_id else None
             if net is not None:
                 nets.add(net.display_name)
+                if net.is_high_speed or is_high_speed_name(net.display_name):
+                    high_speed_nets.add(net.display_name)
                 if net.is_ground or pin.is_ground:
                     gnd_pins += 1
             elif not pin.is_no_connect:
@@ -227,12 +230,13 @@ def _connectors(
         ordered_nets = sorted(nets, key=natural_key)
         connectors.append(
             FactConnector(
+                component_id=component.id,
                 ref_des=component.ref_des,
                 value=component.value,
                 pin_count=component.pin_count or len(component_pins),
                 gnd_pins=gnd_pins,
                 nets=ordered_nets,
-                high_speed_nets=[net for net in ordered_nets if is_high_speed_name(net)],
+                high_speed_nets=sorted(high_speed_nets, key=natural_key),
                 unconnected_pins=sorted(unconnected, key=natural_key),
                 page=component.page,
             )
@@ -271,6 +275,7 @@ def _clocks(
                         targets.add(member.ref_des)
         clocks.append(
             FactClock(
+                component_id=component.id,
                 ref_des=component.ref_des,
                 value=component.value or component.part_number,
                 kind="oscillator" if OSCILLATOR_RE.search(_text(component)) else "crystal",
@@ -300,6 +305,7 @@ def _protection(
         }
         protection.append(
             FactComponent(
+                component_id=component.id,
                 ref_des=component.ref_des,
                 value=component.value,
                 part_number=component.part_number,
@@ -352,6 +358,7 @@ def _resets(
                 receivers.add(member.ref_des)
         resets.append(
             FactReset(
+                net_id=net.id,
                 net=net.display_name,
                 receivers=_sorted_refs(receivers),
                 pull_up=_sorted_refs(pull_up),
@@ -398,6 +405,8 @@ def _jtag_pins(
                         pull = "pull-down"
         result.append(
             FactJtagPin(
+                component_id=pin.component_id,
+                pin_id=pin.id,
                 ref_des=pin.ref_des,
                 pin_number=pin.number,
                 pin_name=pin.name,
@@ -433,7 +442,7 @@ def _test_points(
         if is_ground_point:
             ground_points.append(component)
         test_points.append(
-            FactTestPoint(ref_des=component.ref_des, net=net_name, page=component.page)
+            FactTestPoint(component_id=component.id, ref_des=component.ref_des, net=net_name, page=component.page)
         )
 
     for test_point in test_points:
@@ -453,22 +462,14 @@ def _test_points(
 
 
 def _differential_pairs(nets: list[NetModel]) -> list[FactDiffPair]:
-    groups: dict[str, dict[str, NetModel]] = defaultdict(dict)
-    for net in nets:
-        pair = diff_pair_of(net.display_name)
-        if pair is None:
-            continue
-        base, sign = pair
-        groups[base][sign] = net
     pairs: list[FactDiffPair] = []
-    for base, members in groups.items():
-        positive = members.get("+")
-        negative = members.get("-")
-        if positive is None or negative is None:
-            continue
+    for positive, negative in differential_pairs(nets):
+        base = diff_pair_of(positive.display_name)[0]
         pairs.append(
             FactDiffPair(
                 base=base,
+                positive_id=positive.id,
+                negative_id=negative.id,
                 positive=positive.display_name,
                 negative=negative.display_name,
                 page=positive.page,

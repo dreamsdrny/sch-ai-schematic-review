@@ -1,4 +1,5 @@
-﻿using SchAi.Core.Models;
+﻿using System.Collections.Concurrent;
+using SchAi.Core.Models;
 using SchAi.Core.Services;
 using SchAi.Data.Storage;
 
@@ -6,6 +7,7 @@ namespace SchAi.Data.Workspace;
 
 public sealed class WorkspaceManager
 {
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> ImportGates = new(StringComparer.OrdinalIgnoreCase);
     public WorkspaceManager(WorkspaceOptions? options = null)
     {
         Options = options ?? new WorkspaceOptions();
@@ -47,8 +49,10 @@ public sealed class WorkspaceManager
     public ProjectManifest LoadProject(string projectId)
     {
         var paths = GetProjectPaths(projectId);
-        return JsonFileStore.Read<ProjectManifest>(paths.ProjectManifestPath)
-               ?? throw new FileNotFoundException("Project manifest not found.", paths.ProjectManifestPath);
+        var manifest = JsonFileStore.Read<ProjectManifest>(paths.ProjectManifestPath)
+                       ?? throw new FileNotFoundException("Project manifest not found.", paths.ProjectManifestPath);
+        if (manifest.ProjectId != projectId) throw new InvalidDataException("项目清单 ID 与目录不一致。");
+        return manifest;
     }
 
     public IReadOnlyList<ProjectManifest> ListProjects()
@@ -63,11 +67,13 @@ public sealed class WorkspaceManager
         foreach (var directory in Directory.EnumerateDirectories(root))
         {
             var manifestPath = Path.Combine(directory, "project.json");
-            var manifest = JsonFileStore.Read<ProjectManifest>(manifestPath);
-            if (manifest is not null)
+            try
             {
-                projects.Add(manifest);
+                var manifest = LoadProject(Path.GetFileName(directory));
+                if (manifest is not null) projects.Add(manifest);
             }
+            catch (Exception ex) when (ex is System.Text.Json.JsonException or IOException or ArgumentException)
+            { DiagnosticLog.Write("Cannot read " + manifestPath, ex); }
         }
 
         return projects.OrderByDescending(p => p.UpdatedUtc).ToList();
@@ -90,24 +96,50 @@ public sealed class WorkspaceManager
         var hashSource = detected.Kind == DesignFileKind.Opj && detected.ResolvedDsnPath is not null
             ? detected.ResolvedDsnPath
             : detected.FilePath;
-        var hash = await FileHasher.ComputeSha256Async(hashSource, cancellationToken);
+        var staging = PathBoundary.RequireWithin(Options.RootPath, Path.Combine(Options.RootPath, ".staging"));
+        await using var snapshot = await SourceSnapshot.CreateAsync(hashSource, staging, cancellationToken);
+        if (detected.Kind == DesignFileKind.Dsh && !DesignFileDetector.HasCaptureSignature(snapshot.Path))
+            throw new InvalidDataException("导入快照不再是有效 Capture 文件，请重试。");
+        if (detected.Kind == DesignFileKind.Pdf)
+        {
+            using var stream = File.OpenRead(snapshot.Path);
+            var header = new byte[(int)Math.Min(stream.Length, 1024)];
+            stream.ReadExactly(header);
+            if (header.AsSpan().IndexOf("%PDF-"u8) < 0) throw new InvalidDataException("导入快照没有 PDF 签名。");
+        }
+        var hash = snapshot.Sha256;
         var designId = hash[..16];
         var paths = GetDesignPaths(projectId, designId);
+        var importGate = ImportGates.GetOrAdd(paths.DesignManifestPath, _ => new SemaphoreSlim(1, 1));
+        await importGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+        using var importLease = InterprocessFileLock.Acquire(paths.DesignManifestPath + ".import", cancellationToken);
         paths.EnsureDesign();
 
-        var existing = JsonFileStore.Read<DesignManifest>(paths.DesignManifestPath);
+        var existing = File.Exists(paths.DesignManifestPath) ? LoadDesign(projectId, designId) : null;
         if (existing is not null)
         {
+            if (existing.ResolvedDsnPath is not null &&
+                !hash.Equals(await FileHasher.ComputeSha256Async(existing.ResolvedDsnPath, cancellationToken), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("归档原理图 SHA256 与清单不一致，请保留工作区并重新导入到新项目。");
             EnsureProjectReference(project, designId);
             return existing;
         }
 
-        var rawSourcePath = CopyToRaw(paths.RawRoot, detected.FilePath);
+        string rawSourcePath;
+        if (detected.FilePath.Equals(hashSource, StringComparison.OrdinalIgnoreCase))
+            rawSourcePath = CopyToRaw(paths.RawRoot, snapshot.Path, detected.FileName);
+        else
+        {
+            await using var opjSnapshot = await SourceSnapshot.CreateAsync(detected.FilePath, staging, cancellationToken);
+            rawSourcePath = CopyToRaw(paths.RawRoot, opjSnapshot.Path, detected.FileName);
+        }
         string? rawDsnPath = null;
 
         if (detected.Kind == DesignFileKind.Opj && detected.ResolvedDsnPath is not null)
         {
-            rawDsnPath = CopyToRaw(paths.RawRoot, detected.ResolvedDsnPath);
+            rawDsnPath = CopyToRaw(paths.RawRoot, snapshot.Path, Path.GetFileName(detected.ResolvedDsnPath));
         }
         else if (detected.Kind is DesignFileKind.Dsn or DesignFileKind.Sch or DesignFileKind.Dsh or DesignFileKind.Pdf)
         {
@@ -117,8 +149,11 @@ public sealed class WorkspaceManager
         if (detected.Kind == DesignFileKind.Dsh)
         {
             // The Capture API expects .dsn; only rename an archived, signature-verified copy, never the source.
-            rawDsnPath = CopyToRaw(paths.RawRoot, detected.FilePath, Path.GetFileNameWithoutExtension(detected.FilePath) + ".dsn");
+            rawDsnPath = CopyToRaw(paths.RawRoot, snapshot.Path, Path.GetFileNameWithoutExtension(detected.FilePath) + ".dsn");
         }
+
+        if (rawDsnPath is not null && !hash.Equals(await FileHasher.ComputeSha256Async(rawDsnPath, cancellationToken), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("原理图在导入期间发生变化，请重新导入。");
 
         var manifest = new DesignManifest
         {
@@ -130,9 +165,9 @@ public sealed class WorkspaceManager
             SourceHash = hash,
             SourceKind = detected.Kind.ToString(),
             ResolvedDsnPath = rawDsnPath,
-            SourceSize = detected.FileSize,
+            SourceSize = snapshot.Size,
             ImportedUtc = DateTimeOffset.UtcNow,
-            Status = rawDsnPath is null ? "NeedsDsn" : "Imported",
+            Status = rawDsnPath is null ? RunStatus.NeedsDsn : RunStatus.Imported,
             LastError = rawDsnPath is null
                 ? "No .dsn was found for this .opj project. Select the .dsn file directly."
                 : null
@@ -140,7 +175,7 @@ public sealed class WorkspaceManager
         manifest.Runs.Add(new DesignRunInfo
         {
             RunId = "raw",
-            Status = "NotStarted",
+            Status = RunStatus.NotStarted,
             ExtractDirectory = paths.ExtractRoot,
             ModelDirectory = paths.ModelRoot,
             ChecksDirectory = paths.ChecksRoot
@@ -149,39 +184,41 @@ public sealed class WorkspaceManager
         JsonFileStore.Write(paths.DesignManifestPath, manifest);
         EnsureProjectReference(project, designId);
         return manifest;
+        }
+        finally { importGate.Release(); }
     }
 
     public DesignRunInfo CreateRun(string projectId, string designId)
     {
         var paths = GetDesignPaths(projectId, designId);
-        var manifest = JsonFileStore.Read<DesignManifest>(paths.DesignManifestPath)
-                       ?? throw new FileNotFoundException("Design manifest not found.", paths.DesignManifestPath);
-
-        var baseRunId = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
-        var runId = baseRunId;
-        var suffix = 1;
-        while (manifest.Runs.Any(r => string.Equals(r.RunId, runId, StringComparison.OrdinalIgnoreCase)))
+        DesignRunInfo? run = null;
+        JsonFileStore.Update<DesignManifest>(paths.DesignManifestPath, manifest =>
         {
-            runId = $"{baseRunId}-{suffix++}";
-        }
+            var baseRunId = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff");
+            var runId = baseRunId;
+            var suffix = 1;
+            while (manifest.Runs.Any(r => string.Equals(r.RunId, runId, StringComparison.OrdinalIgnoreCase)))
+            {
+                runId = $"{baseRunId}-{suffix++}";
+            }
 
-        var runPaths = GetRunPaths(projectId, designId, runId);
-        runPaths.EnsureRun();
+            var runPaths = GetRunPaths(projectId, designId, runId);
+            runPaths.EnsureRun();
 
-        var run = new DesignRunInfo
-        {
-            RunId = runId,
-            Status = "Running",
-            ExtractDirectory = runPaths.ExtractRoot,
-            ModelDirectory = runPaths.ModelRoot,
-            ChecksDirectory = runPaths.ChecksRoot
-        };
+            run = new DesignRunInfo
+            {
+                RunId = runId,
+                Status = RunStatus.Running,
+                ExtractDirectory = runPaths.ExtractRoot,
+                ModelDirectory = runPaths.ModelRoot,
+                ChecksDirectory = runPaths.ChecksRoot
+            };
 
-        manifest.Runs.Add(run);
-        manifest.Status = "Running";
-        manifest.LastError = null;
-        JsonFileStore.Write(paths.DesignManifestPath, manifest);
-        return run;
+            manifest.Runs.Add(run);
+            manifest.Status = RunStatus.Running;
+            manifest.LastError = null;
+        });
+        return run!;
     }
 
     public void CompleteRun(
@@ -192,33 +229,42 @@ public sealed class WorkspaceManager
         string? error = null,
         DesignSummary? summary = null)
     {
+        if (!RunStatus.IsKnown(status)) throw new ArgumentException("非法运行状态。", nameof(status));
         var paths = GetDesignPaths(projectId, designId);
-        var manifest = JsonFileStore.Read<DesignManifest>(paths.DesignManifestPath);
-        if (manifest is null)
+        JsonFileStore.Update<DesignManifest>(paths.DesignManifestPath, manifest =>
         {
-            return;
-        }
-
-        var run = manifest.Runs.FirstOrDefault(r =>
-            string.Equals(r.RunId, runId, StringComparison.OrdinalIgnoreCase));
-        if (run is not null)
-        {
+            var run = manifest.Runs.FirstOrDefault(r =>
+                string.Equals(r.RunId, runId, StringComparison.OrdinalIgnoreCase))
+                ?? throw new InvalidOperationException("运行记录不存在，无法更新状态。");
             run.Status = status;
-            run.CompletedUtc = DateTimeOffset.UtcNow;
+            run.CompletedUtc = RunStatus.IsReviewable(status) ? null : DateTimeOffset.UtcNow;
             run.Error = error;
             run.Summary = summary;
-        }
 
-        manifest.Status = status;
-        manifest.LastError = error;
-        JsonFileStore.Write(paths.DesignManifestPath, manifest);
+            manifest.Status = manifest.Runs.Any(r => r.Status == RunStatus.Running) ? RunStatus.Running : status;
+            manifest.LastError = error;
+        });
     }
 
     public DesignManifest LoadDesign(string projectId, string designId)
     {
         var paths = GetDesignPaths(projectId, designId);
-        return JsonFileStore.Read<DesignManifest>(paths.DesignManifestPath)
-               ?? throw new FileNotFoundException("Design manifest not found.", paths.DesignManifestPath);
+        var manifest = JsonFileStore.Read<DesignManifest>(paths.DesignManifestPath)
+                       ?? throw new FileNotFoundException("Design manifest not found.", paths.DesignManifestPath);
+        if (manifest.DesignId != designId || manifest.ProjectId != projectId) throw new InvalidDataException("设计清单 ID 与目录不一致。");
+        manifest.SourceHash = manifest.SourceHash.ToLowerInvariant();
+        if (manifest.ResolvedDsnPath is not null) PathBoundary.RequireWithin(paths.RawRoot, manifest.ResolvedDsnPath);
+        foreach (var run in manifest.Runs)
+        {
+            var expected = run.RunId == "raw" ? paths : GetRunPaths(projectId, designId, run.RunId);
+            foreach (var pair in new[] { (run.ExtractDirectory, expected.ExtractRoot), (run.ModelDirectory, expected.ModelRoot), (run.ChecksDirectory, expected.ChecksRoot) })
+            {
+                var full = PathBoundary.RequireWithin(Options.RootPath, pair.Item1);
+                if (!full.Equals(Path.GetFullPath(pair.Item2), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("运行清单路径与工作区目录不一致。");
+            }
+        }
+        return manifest;
     }
 
     public IReadOnlyList<DesignManifest> ListDesigns(string projectId)
@@ -228,12 +274,13 @@ public sealed class WorkspaceManager
         var designs = new List<DesignManifest>();
         foreach (var designId in project.DesignIds)
         {
-            var manifest = JsonFileStore.Read<DesignManifest>(
-                Path.Combine(paths.ProjectDesignsRoot, designId, "design.json"));
-            if (manifest is not null)
+            try
             {
+                var manifest = LoadDesign(projectId, designId);
                 designs.Add(manifest);
             }
+            catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or ArgumentException)
+            { DiagnosticLog.Write("Cannot read design " + designId, ex); }
         }
 
         return designs;
@@ -241,31 +288,33 @@ public sealed class WorkspaceManager
 
     private void EnsureProjectReference(ProjectManifest project, string designId)
     {
-        if (!project.DesignIds.Contains(designId, StringComparer.OrdinalIgnoreCase))
-        {
-            project.DesignIds.Add(designId);
-        }
-
-        project.UpdatedUtc = DateTimeOffset.UtcNow;
         var paths = GetProjectPaths(project.ProjectId);
-        JsonFileStore.Write(paths.ProjectManifestPath, project);
+        JsonFileStore.Update<ProjectManifest>(paths.ProjectManifestPath, current =>
+        {
+            if (!current.DesignIds.Contains(designId, StringComparer.OrdinalIgnoreCase)) current.DesignIds.Add(designId);
+            current.UpdatedUtc = DateTimeOffset.UtcNow;
+        });
     }
 
     private static string CopyToRaw(string rawRoot, string sourcePath, string? targetName = null)
     {
         Directory.CreateDirectory(rawRoot);
-        var targetPath = Path.Combine(rawRoot, targetName ?? Path.GetFileName(sourcePath));
+        var targetPath = PathBoundary.RequireWithin(rawRoot, Path.Combine(rawRoot, targetName ?? Path.GetFileName(sourcePath)));
         var sourceInfo = new FileInfo(sourcePath);
         var targetInfo = new FileInfo(targetPath);
 
-        if (targetInfo.Exists && targetInfo.IsReadOnly)
+        if (!targetInfo.Exists || targetInfo.Length != sourceInfo.Length ||
+            !FileHasher.ComputeSha256(targetPath).Equals(FileHasher.ComputeSha256(sourcePath), StringComparison.OrdinalIgnoreCase))
         {
-            File.SetAttributes(targetPath, targetInfo.Attributes & ~FileAttributes.ReadOnly);
-        }
-
-        if (!targetInfo.Exists || targetInfo.Length != sourceInfo.Length)
-        {
-            File.Copy(sourcePath, targetPath, overwrite: true);
+            var temporary = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.Copy(sourcePath, temporary);
+                if (targetInfo.Exists && targetInfo.IsReadOnly)
+                    File.SetAttributes(targetPath, targetInfo.Attributes & ~FileAttributes.ReadOnly);
+                File.Move(temporary, targetPath, overwrite: true);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
 
         File.SetAttributes(targetPath, File.GetAttributes(targetPath) | FileAttributes.ReadOnly);

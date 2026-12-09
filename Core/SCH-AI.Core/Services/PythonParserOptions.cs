@@ -18,19 +18,22 @@ public sealed class PythonParserOptions
             return fromEnvironment;
         }
 
-        var current = new DirectoryInfo(AppContext.BaseDirectory);
-        while (current is not null)
+        var packaged = Path.Combine(AppContext.BaseDirectory, "Python", "python.exe");
+        if (File.Exists(packaged)) return packaged;
+        var root = Environment.GetEnvironmentVariable("SCHAI_SOURCE_ROOT");
+#if DEBUG
+        root ??= ApplicationPaths.FindSourceRoot();
+#endif
+        if (!string.IsNullOrWhiteSpace(root))
         {
-            var candidate = Path.Combine(current.FullName, ".venv", "Scripts", "python.exe");
-            if (File.Exists(candidate))
-            {
-                return candidate;
-            }
-
-            current = current.Parent;
+            var candidate = Path.Combine(root, ".venv", "Scripts", "python.exe");
+            if (File.Exists(candidate)) return candidate;
         }
 
-        return "python.exe";
+        return (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Select(directory => Path.Combine(directory.Trim(), "python.exe"))
+            .FirstOrDefault(path => !path.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase) && File.Exists(path))
+            ?? "python.exe";
     }
 
     public static string LocateParserRoot()
@@ -52,9 +55,9 @@ public sealed class PythonParserOptions
             return false;
         }
 
-        if (File.Exists(executable))
+        if (Path.IsPathRooted(executable) && File.Exists(executable))
         {
-            return true;
+            return !executable.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase);
         }
 
         if (Path.IsPathRooted(executable))
@@ -66,6 +69,6 @@ public sealed class PythonParserOptions
         return searchPath
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
             .Select(directory => Path.Combine(directory.Trim(), executable))
-            .Any(File.Exists);
+            .Any(path => !path.Contains("WindowsApps", StringComparison.OrdinalIgnoreCase) && File.Exists(path));
     }
 }

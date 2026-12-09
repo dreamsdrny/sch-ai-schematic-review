@@ -3,6 +3,8 @@
     [string]$Artifacts = "dist\SCH-AI-Compact-Validation",
     [string]$Design = "",
     [string]$Pdf = "",
+    [switch]$SkipScreenshots,
+    [switch]$SkipVisualStateChecks,
     [int]$TimeoutSeconds = 300
 )
 # Run from an interactive Windows desktop, not a headless CI session.
@@ -23,6 +25,10 @@ public static class GuiNative {
 '@
 [GuiNative]::SetProcessDPIAware() | Out-Null
 $oldWorkspace = $env:SCHAI_WORKSPACE
+$oldPython = $env:SCHAI_PYTHON
+$oldSettings = $env:SCHAI_SETTINGS_ROOT
+$env:SCHAI_SETTINGS_ROOT = Join-Path $Artifacts ('settings-' + [DateTime]::Now.ToString('yyyyMMdd-HHmmss'))
+if (!$env:SCHAI_PYTHON) { $env:SCHAI_PYTHON = Join-Path $root '.venv\Scripts\python.exe' }
 $env:SCHAI_WORKSPACE = Join-Path $Artifacts ("workspace-" + [DateTime]::Now.ToString("yyyyMMdd-HHmmss"))
 $process = $null
 $checks = [Collections.Generic.List[string]]::new()
@@ -55,6 +61,7 @@ function Set-Text([string]$id, [string]$text) {
     ([Windows.Automation.ValuePattern]$box.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)).SetValue($text)
 }
 function Capture([string]$name) {
+    if ($SkipScreenshots) { return }
     $rect = $script:window.Current.BoundingRectangle
     $bitmap = [Drawing.Bitmap]::new([int]$rect.Width, [int]$rect.Height)
     $graphics = [Drawing.Graphics]::FromImage($bitmap)
@@ -88,15 +95,21 @@ try {
     $zoom = Element 'ZoomBox'
     ([Windows.Automation.ExpandCollapsePattern]$zoom.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)).Expand()
     Start-Sleep -Milliseconds 150
-    $item = $zoom.FindFirst([Windows.Automation.TreeScope]::Descendants,
+    $zoomItems = $zoom.FindAll([Windows.Automation.TreeScope]::Descendants,
         [Windows.Automation.AndCondition]::new(
             [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, '125%'),
-            [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)))
+             [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)))
+    $item = $null
+    foreach ($candidate in $zoomItems) {
+        if ($candidate.GetSupportedPatterns().ProgrammaticName -contains 'SelectionItemPatternIdentifiers.Pattern') { $item = $candidate; break }
+    }
+    Assert-Gui ($null -ne $item) 'Zoom selection pattern is available'
     ([Windows.Automation.SelectionItemPattern]$item.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern)).Select()
     Start-Sleep -Milliseconds 200
     foreach ($name in @('任务配置', '项目历史', '设计概览', '器件', '网络', 'IC 关系', '检查结果', 'Checklist 结果', '设计资料', '高速 / 阻抗', '运行日志')) {
         Select-Tab $name
     }
+    if (!$SkipVisualStateChecks) {
     $pattern = [Windows.Automation.WindowPattern]$script:window.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern)
     $pattern.SetWindowVisualState([Windows.Automation.WindowVisualState]::Minimized)
     Start-Sleep -Milliseconds 200
@@ -111,6 +124,7 @@ try {
     Assert-Gui (!(Element 'RunButton').Current.IsOffscreen) "小窗口与 125% 缩放时启动按钮可见"
     Capture '02-small-window-125-percent.png'
     [GuiNative]::SetWindowPos($handle, [IntPtr]::Zero, [int]$rect.X, [int]$rect.Y, [int]$rect.Width, [int]$rect.Height, 0x14) | Out-Null
+    }
     Select-Tab '任务配置'
     if (!$Design) {
         $Design = Join-Path $Artifacts 'gui-demo.sch'
@@ -118,10 +132,10 @@ try {
 *version 6.0
 @parts
 part 1 R 0 0 h
-a 0 u 13 0 28 1 hln 100 VALUE=10k
+a 0 u 13 0 28 1 hln 100 VALUE=10m
 a 0 ap 9 0 15 0 hln 100 REFDES=R1
 part 2 C 100 0 h
-a 0 u 13 0 28 1 hln 100 VALUE=1u
+a 0 u 13 0 28 1 hln 100 VALUE=103
 a 0 ap 9 0 15 0 hln 100 REFDES=C1
 @conn
 w 10
@@ -135,7 +149,7 @@ j 50 0
 + p 2 1
 + s 101
 + w 10
-j 100 0
+j 100 20
 + p 2 2
 + s 102
 @ports
@@ -143,7 +157,7 @@ port 100 interface 0 0 h
 a 1 s 3 0 15 10 hcn 100 LABEL=IN
 port 101 interface 50 0 h
 a 1 s 3 0 15 10 hcn 100 LABEL=OUT
-port 102 interface 100 0 h
+port 102 interface 100 20 h
 a 1 s 3 0 15 10 hcn 100 LABEL=GND
 '@ | Set-Content -LiteralPath $Design -Encoding utf8
     }
@@ -209,28 +223,16 @@ a 1 s 3 0 15 10 hcn 100 LABEL=GND
         Assert-Gui (!(Element 'DraftButton').Current.IsOffscreen) "PDF 保存草稿按钮完整可见"
         Invoke-Button 'DraftButton'
         $script:window = $mainWindow
-        # Cancelling review deliberately shows an information/error message, not a completed report.
         $deadline = [DateTime]::UtcNow.AddSeconds(10)
-        do {
-            Start-Sleep -Milliseconds 200
-            $notice = [Windows.Automation.AutomationElement]::RootElement.FindFirst([Windows.Automation.TreeScope]::Descendants,
-                [Windows.Automation.AndCondition]::new(
-                    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id),
-                    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, 'SCH-AI'),
-                    [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Window)))
-        } while (!$notice -and [DateTime]::UtcNow -lt $deadline)
-        if ($notice) {
-            $ok = $notice.FindFirst([Windows.Automation.TreeScope]::Descendants,
-                [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button))
-            if ($ok) { ([Windows.Automation.InvokePattern]$ok.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)).Invoke() }
-        }
-        Start-Sleep -Milliseconds 300
+        while (!(Element 'RunButton').Current.IsEnabled -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 200 }
+        Assert-Gui ((Element 'RunButton').Current.IsEnabled) "保存 PDF 草稿正常返回，不弹失败错误框"
+        Assert-Gui ((Element 'WorkflowStatusText').Current.Name.Contains('草稿')) "PDF 草稿显示正常业务状态"
         Assert-Gui (!(Test-Path $pdfReport)) "未批准 PDF 不生成检查报告"
         $draft = Get-ChildItem $env:SCHAI_WORKSPACE -Recurse -Filter pdf-review.json | Select-Object -First 1
         $draftJson = Get-Content $draft.FullName -Raw -Encoding utf8 | ConvertFrom-Json
         Assert-Gui (!$draftJson.completed -and $draftJson.candidates.Count -gt 0) "PDF 草稿已保存且保持未完成"
     }
-    $summary = [ordered]@{ success = $true; exe = $Exe; design = $Design; report = $report; initialWindow = "$rect"; screenAreaFraction = $fraction; checks = @($checks); timestamp = [DateTime]::Now.ToString('o') }
+    $summary = [ordered]@{ success = $true; screenshotsSkipped = [bool]$SkipScreenshots; visualStateChecksSkipped = [bool]$SkipVisualStateChecks; exe = $Exe; design = $Design; report = $report; initialWindow = "$rect"; screenAreaFraction = $fraction; checks = @($checks); timestamp = [DateTime]::Now.ToString('o') }
     $summary | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $Artifacts 'validation-summary.json') -Encoding utf8
     $summary | ConvertTo-Json -Depth 5
 } finally {
@@ -245,4 +247,6 @@ a 1 s 3 0 15 10 hcn 100 LABEL=GND
         }
     }
     $env:SCHAI_WORKSPACE = $oldWorkspace
+    $env:SCHAI_PYTHON = $oldPython
+    $env:SCHAI_SETTINGS_ROOT = $oldSettings
 }

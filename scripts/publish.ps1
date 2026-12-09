@@ -19,4 +19,17 @@ foreach ($relative in @("SchAi.Desktop.exe", "IO\Parser\schai_parser\__main__.py
 }
 if (!(Get-ChildItem (Join-Path $Output "Data\Templates\Checklist") -Filter *.xlsx)) { throw "发布缺少 Checklist 模板" }
 Copy-Item (Join-Path $root "docs\开发文档.md") (Join-Path $Output "开发文档.md")
+if (Test-Path (Join-Path $root "docs\正确性修复与验证.md")) {
+    Copy-Item (Join-Path $root "docs\正确性修复与验证.md") (Join-Path $Output "正确性修复与验证.md")
+}
 Write-Host "发布完成：$(Join-Path $Output 'SchAi.Desktop.exe')"
+if (Test-Path (Join-Path $root "docs\P0-P2闭环与Qiao图标.md")) {
+    Copy-Item (Join-Path $root "docs\P0-P2闭环与Qiao图标.md") (Join-Path $Output "P0-P2闭环与Qiao图标.md")
+}
+Copy-Item (Join-Path $root "LICENSE") (Join-Path $Output "LICENSE")
+if (Test-Path (Join-Path $root "docs\界面语言主题与背景.md")) {
+    Copy-Item (Join-Path $root "docs\界面语言主题与背景.md") (Join-Path $Output "界面语言主题与背景.md")
+}
+if (Test-Path (Join-Path $root "docs\加固7-12与性能验证.md")) {
+    Copy-Item (Join-Path $root "docs\加固7-12与性能验证.md") (Join-Path $Output "加固7-12与性能验证.md")
+}

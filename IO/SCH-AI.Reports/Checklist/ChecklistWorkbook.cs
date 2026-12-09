@@ -11,7 +11,7 @@ public static class ChecklistWorkbook
 {
     public const string InputFilter = "Excel 检查表 (*.xlsx;*.xls;*.xltx)|*.xlsx;*.xls;*.xltx|Excel 工作簿 (*.xlsx)|*.xlsx|Excel 97-2003 (*.xls)|*.xls|Excel 模板 (*.xltx)|*.xltx";
     public const string OutputFilter = "Excel 工作簿 (*.xlsx)|*.xlsx|Excel 97-2003 (*.xls)|*.xls";
-    public const string LegacyNotice = "旧版 .xls 会转换后填写：保留单元格、公式、常用格式、合并区域及列表验证；宏、图片、图表和特殊打印设置不保证保留。建议导出 .xlsx。";
+    public const string LegacyNotice = "旧版 .xls 会转换后填写：保留单元格、公式、常用格式、合并区域及列表验证；宏、图片、图表、富文本、批注、超链接、条件格式、冻结窗格、非列表验证和特殊打印设置不保证保留。建议导出 .xlsx。";
 
     public static XLWorkbook Open(string path)
     {
@@ -19,11 +19,13 @@ public static class ChecklistWorkbook
         if (extension is ".xlsx" or ".xltx") return new XLWorkbook(path);
         if (extension != ".xls") throw new NotSupportedException("检查表支持 .xlsx、.xls、.xltx。请将其他格式另存为这些格式后使用。");
         using var stream = File.OpenRead(path);
-        using var source = WorkbookFactory.Create(stream);
-        using var converted = new XSSFWorkbook();
+        var source = WorkbookFactory.Create(stream);
+        using var sourceLifetime = new WorkbookLifetime(source);
+        var converted = new XSSFWorkbook();
+        using var convertedLifetime = new WorkbookLifetime(converted);
         Copy(source, converted);
-        // ClosedXML keeps its input stream for subsequent SaveAs operations. This managed-only
-        // buffer must stay alive with the returned workbook; no file handle is kept open.
+        // Regression confirms ClosedXML SaveAs reuses this input stream. Keep it
+        // reachable through the workbook; no external file handle is retained.
         var buffer = new MemoryStream();
         converted.Write(buffer, true);
         buffer.Position = 0;
@@ -31,7 +33,22 @@ public static class ChecklistWorkbook
         catch { buffer.Dispose(); throw; }
     }
 
-    public static void Save(XLWorkbook workbook, string path)
+    public static void Save(XLWorkbook workbook, string path, CancellationToken cancellationToken = default)
+    {
+        path = Path.GetFullPath(path);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temporary = Path.Combine(Path.GetDirectoryName(path)!, ".schai-" + Guid.NewGuid().ToString("N") + Path.GetExtension(path));
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            SaveCore(workbook, temporary);
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+    }
+
+    private static void SaveCore(XLWorkbook workbook, string path)
     {
         var extension = Path.GetExtension(path).ToLowerInvariant();
         if (extension == ".xlsx")
@@ -43,11 +60,13 @@ public static class ChecklistWorkbook
         using var buffer = new MemoryStream();
         workbook.SaveAs(buffer);
         buffer.Position = 0;
-        using var source = WorkbookFactory.Create(buffer);
-        using var converted = new HSSFWorkbook();
+        var source = WorkbookFactory.Create(buffer);
+        using var sourceLifetime = new WorkbookLifetime(source);
+        var converted = new HSSFWorkbook();
+        using var convertedLifetime = new WorkbookLifetime(converted);
         Copy(source, converted);
         using var output = File.Create(path);
-        converted.Write(output, true);
+        converted.Write(output);
     }
 
     private static void Copy(IWorkbook source, IWorkbook target)
@@ -155,9 +174,9 @@ public static class ChecklistWorkbook
         if (source is HSSFWorkbook hssf && style is XSSFCellStyle xssf)
         {
             var color = hssf.GetCustomPalette().GetColor(original.FillForegroundColor)?.GetTriplet();
-            if (color is not null) xssf.SetFillForegroundColor(new XSSFColor(color.Select(c => (byte)c).ToArray()));
+            if (color is not null) xssf.SetFillForegroundColor(RgbColor(color));
             color = hssf.GetCustomPalette().GetColor(original.FillBackgroundColor)?.GetTriplet();
-            if (color is not null) xssf.SetFillBackgroundColor(new XSSFColor(color.Select(c => (byte)c).ToArray()));
+            if (color is not null) xssf.SetFillBackgroundColor(RgbColor(color));
         }
         style.TopBorderColor = ConvertColor(source, target, original.TopBorderColor, null);
         style.BottomBorderColor = ConvertColor(source, target, original.BottomBorderColor, null);
@@ -189,5 +208,12 @@ public static class ChecklistWorkbook
         if (rgb is { Length: >= 3 })
             return hssf.GetCustomPalette().FindSimilarColor(rgb[^3], rgb[^2], rgb[^1]).Indexed;
         return indexed;
+    }
+
+    private static XSSFColor RgbColor(byte[] triplet)
+    {
+        var color = new XSSFColor();
+        color.SetRgb(triplet);
+        return color;
     }
 }

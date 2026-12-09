@@ -15,7 +15,8 @@ public sealed class ChecklistReportWriter
         ChecklistRunResult checklist,
         DesignFacts? facts = null,
         PdfReviewDocument? pdfReview = null,
-        HighSpeedReport? highSpeed = null)
+        HighSpeedReport? highSpeed = null,
+        CancellationToken cancellationToken = default)
     {
         facts ??= new DesignFacts();
 
@@ -46,6 +47,7 @@ public sealed class ChecklistReportWriter
 
         foreach (var item in checklist.Items)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var row = item.Item.Row;
             var statusCell = worksheet.Cell(row, 5);
             // Keep the template's OK/NG/NA validation. Unverified items must not retain prefilled OK.
@@ -61,17 +63,32 @@ public sealed class ChecklistReportWriter
 
             var noteCell = worksheet.Cell(row, 6);
             var existing = noteCell.GetString().Trim();
-            var note = $"[SCH-AI {item.RuleId} | {StatusText(item.Status)}] " + BuildNote(item);
+            // Replace generated segments only; do not accumulate previous runs' machine notes.
+            existing = System.Text.RegularExpressions.Regex.Replace(existing,
+                @"(?ms)^\[SCH-AI BEGIN\].*?^\[SCH-AI END\]\s*", string.Empty).Trim();
+            var legacy = existing.IndexOf("[SCH-AI ", StringComparison.Ordinal);
+            if (legacy >= 0)
+            {
+                // Legacy multi-line blocks had no terminator; preserve original separately.
+                var archive = workbook.Worksheets.FirstOrDefault(w => w.Name == "SCH-AI Prior Notes") ?? workbook.AddWorksheet("SCH-AI Prior Notes");
+                var archiveRow = (archive.LastRowUsed()?.RowNumber() ?? 0) + 1;
+                archive.Cell(archiveRow, 1).Value = row;
+                ReportText.Set(archive.Cell(archiveRow, 2), existing);
+                existing = existing[..legacy].Trim();
+            }
+            var payload = ReportText.Fit(BuildNote(item));
+            if (payload.Length > 30000) payload = payload[..30000] + "…（内容截断，完整记录见 JSON）";
+            var note = $"[SCH-AI BEGIN]\n[SCH-AI {item.RuleId} | {StatusText(item.Status)}] " + payload + "\n[SCH-AI END]";
             if (!string.IsNullOrWhiteSpace(note))
             {
                 if (string.IsNullOrWhiteSpace(existing) ||
                     string.Equals(existing, "NA", StringComparison.OrdinalIgnoreCase))
                 {
-                    noteCell.Value = note;
+                    ReportText.Set(noteCell, note);
                 }
                 else
                 {
-                    noteCell.Value = existing + Environment.NewLine + note;
+                    ReportText.Set(noteCell, existing + Environment.NewLine + note);
                 }
             }
 
@@ -99,7 +116,7 @@ public sealed class ChecklistReportWriter
         worksheet.Column(7).Width = Math.Max(worksheet.Column(7).Width, 26);
         worksheet.Column(8).Width = Math.Max(worksheet.Column(8).Width, 24);
 
-        ChecklistWorkbook.Save(workbook, outputPath);
+        ChecklistWorkbook.Save(workbook, outputPath, cancellationToken);
         return outputPath;
     }
 
@@ -110,8 +127,8 @@ public sealed class ChecklistReportWriter
         DesignModel design)
     {
         var project = string.IsNullOrWhiteSpace(projectName) ? design.Name : projectName;
-        worksheet.Cell(1, 3).Value = project;                  // C1 项目名称 Project name
-        worksheet.Cell(2, 3).Value = reviewMembers ?? string.Empty; // C2 评审人员 Review Members
+        ReportText.Set(worksheet.Cell(1, 3), project); // C1
+        ReportText.Set(worksheet.Cell(2, 3), reviewMembers); // C2
         worksheet.Cell(2, 6).Value = DateTime.Now.ToString("yyyy-MM-dd"); // F2 评审日期 Review date
     }
 
@@ -193,12 +210,12 @@ public sealed class ChecklistReportWriter
         {
             sheet.Cell(row, 1).Value = label;
             sheet.Cell(row, 1).Style.Font.Bold = true;
-            sheet.Cell(row, 2).Value = value;
+            ReportText.Set(sheet.Cell(row, 2), value);
             row++;
         }
 
         row++;
-        sheet.Cell(row, 1).Value = "Findings";
+        sheet.Cell(row, 1).Value = $"Findings（显示前 {Math.Min(500, analysis.Findings.Count)} / 共 {analysis.Findings.Count} 条；完整内容见 analysis.json）";
         sheet.Cell(row, 1).Style.Font.Bold = true;
         sheet.Cell(row, 1).Style.Font.FontSize = 14;
         row++;
@@ -213,13 +230,13 @@ public sealed class ChecklistReportWriter
 
         foreach (var finding in analysis.Findings.Take(500))
         {
-            sheet.Cell(row, 1).Value = finding.RuleId;
+            ReportText.Set(sheet.Cell(row, 1), finding.RuleId);
             sheet.Cell(row, 2).Value = finding.Status.ToString();
             sheet.Cell(row, 3).Value = finding.Severity.ToString();
-            sheet.Cell(row, 4).Value = finding.Title;
-            sheet.Cell(row, 5).Value = finding.Message;
-            sheet.Cell(row, 6).Value = finding.Evidence;
-            sheet.Cell(row, 7).Value = finding.Page ?? string.Empty;
+            ReportText.Set(sheet.Cell(row, 4), finding.Title);
+            ReportText.Set(sheet.Cell(row, 5), finding.Message);
+            ReportText.Set(sheet.Cell(row, 6), finding.Evidence);
+            ReportText.Set(sheet.Cell(row, 7), finding.Page);
             row++;
         }
 
@@ -249,14 +266,14 @@ public sealed class ChecklistReportWriter
         {
             sheet.Cell(row, 1).Value = result.Item.Number;
             sheet.Cell(row, 2).Value = result.Item.Row;
-            sheet.Cell(row, 3).Value = result.Item.Category;
-            sheet.Cell(row, 4).Value = result.Item.Grade;
-            sheet.Cell(row, 5).Value = result.Item.Content;
+            ReportText.Set(sheet.Cell(row, 3), result.Item.Category);
+            ReportText.Set(sheet.Cell(row, 4), result.Item.Grade);
+            ReportText.Set(sheet.Cell(row, 5), result.Item.Content);
             sheet.Cell(row, 6).Value = StatusText(result.Status);
             sheet.Cell(row, 6).Style.Fill.BackgroundColor = StatusColor(result.Status);
-            sheet.Cell(row, 7).Value = result.RuleId;
-            sheet.Cell(row, 8).Value = result.Note;
-            sheet.Cell(row, 9).Value = result.Evidence;
+            ReportText.Set(sheet.Cell(row, 7), result.RuleId);
+            ReportText.Set(sheet.Cell(row, 8), result.Note);
+            ReportText.Set(sheet.Cell(row, 9), result.Evidence);
             row++;
         }
         sheet.Columns(1, 2).Width = 12;
@@ -276,7 +293,7 @@ public sealed class ChecklistReportWriter
         if (workbook.Worksheets.Any(ws => ws.Name == name)) workbook.Worksheets.Delete(name);
         var sheet = workbook.Worksheets.Add(name);
         sheet.Cell(1, 1).Value = "PDF 人工确认记录：仅 Accepted 参与局部网表；不是原生完整网表。最多显示 5000 项，完整记录见工作区 pdf-review.json。";
-        sheet.Cell(2, 1).Value = $"Reviewer: {review.Reviewer} | Reviewed UTC: {review.ReviewedUtc:O} | Source SHA256: {review.SourceHash}";
+        ReportText.Set(sheet.Cell(2, 1), $"Reviewer: {review.Reviewer} | Reviewed UTC: {review.ReviewedUtc:O} | Source SHA256: {review.SourceHash}");
         var headers = new[] { "ID", "Page", "Kind", "Decision", "Confidence", "RefDes", "Value", "Pin", "Pin name", "Net name", "Component/start ID", "Target ID", "X", "Y", "X2", "Y2", "Reason" };
         for (var col = 0; col < headers.Length; col++)
         {
@@ -290,7 +307,7 @@ public sealed class ChecklistReportWriter
                 item.RefDes, item.Value, item.PinNumber, item.PinName, item.NetName, item.ComponentId, item.TargetId,
                 item.X.ToString(System.Globalization.CultureInfo.InvariantCulture), item.Y.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 item.X2.ToString(System.Globalization.CultureInfo.InvariantCulture), item.Y2.ToString(System.Globalization.CultureInfo.InvariantCulture), item.Reason };
-            for (var col = 0; col < values.Length; col++) sheet.Cell(row, col + 1).Value = values[col];
+            for (var col = 0; col < values.Length; col++) ReportText.Set(sheet.Cell(row, col + 1), values[col]);
             row++;
         }
         sheet.Columns(1, 16).Width = 20;

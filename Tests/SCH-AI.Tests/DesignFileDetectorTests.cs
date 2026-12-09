@@ -72,7 +72,7 @@ public sealed class DesignFileDetectorTests
     }
 
     [Fact]
-    public void ResolveDsnFromOpj_UsesSameNameFallback()
+    public void ResolveDsnFromOpj_DoesNotInferSameNameWithoutReference()
     {
         var root = CreateTempDirectory();
         try
@@ -84,7 +84,7 @@ public sealed class DesignFileDetectorTests
 
             var resolved = DesignFileDetector.ResolveDsnFromOpj(opjPath);
 
-            Assert.Equal(dsnPath, resolved);
+            Assert.Null(resolved);
         }
         finally
         {

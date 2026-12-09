@@ -81,14 +81,6 @@ public static partial class DesignFileDetector
             return null;
         }
 
-        var sameName = FindCaseInsensitiveFile(
-            directory,
-            Path.GetFileNameWithoutExtension(opjPath) + ".dsn");
-        if (sameName is not null)
-        {
-            return sameName;
-        }
-
         try
         {
             var text = File.ReadAllText(opjPath);
@@ -105,6 +97,7 @@ public static partial class DesignFileDetector
                     : Path.Combine(directory, raw.Replace('/', Path.DirectorySeparatorChar));
 
                 candidate = Path.GetFullPath(candidate);
+                PathBoundary.RequireWithin(directory, candidate);
                 if (File.Exists(candidate))
                 {
                     return candidate;
@@ -118,14 +111,16 @@ public static partial class DesignFileDetector
                     return caseInsensitive;
                 }
             }
+            if (DsnReferenceRegex().IsMatch(text))
+                throw new InvalidDataException(".opj 中指定的 DSN 引用不存在，不能使用其他同名文件替代。请选择正确的 .dsn。");
         }
-        catch
+        catch (Exception ex) when (ex is not InvalidDataException)
         {
-            // The .opj file may be binary or encrypted. Fall back to directory lookup.
+            DiagnosticLog.Write("OPJ 解析失败", ex);
+            throw new InvalidDataException("无法读取 .opj 引用，请直接选择 .dsn。", ex);
         }
-
-        var candidates = Directory.GetFiles(directory, "*.dsn", SearchOption.TopDirectoryOnly);
-        return candidates.Length == 1 ? candidates[0] : null;
+        // No silent inference: a missing explicit reference requires choosing DSN.
+        return null;
     }
 
     private static string? FindCaseInsensitiveFile(string directory, string fileName)

@@ -6,6 +6,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from .electrical import is_power_name, is_ground_name, POWER_RE, GROUND_RE
 
 from .models import (
     ComponentModel,
@@ -29,11 +30,6 @@ PIN_TYPE_MAP = {
     7: "Power",
 }
 
-POWER_RE = re.compile(
-    r"(VCC|VDD|VSS|GND|VBAT|VDDA|VDDIO|VIN|PWR|POWER|AGND|DGND|PGND|3V3|5V0?|1V8|12V|24V)",
-    re.IGNORECASE,
-)
-GROUND_RE = re.compile(r"(GND|VSS|AGND|DGND|PGND|EARTH)", re.IGNORECASE)
 IC_REF_RE = re.compile(r"^(U|IC|SOC|MCU|DSP|FPGA|CPU|ASIC)", re.IGNORECASE)
 NATURAL_RE = re.compile(r"(\d+)")
 
@@ -41,7 +37,7 @@ NATURAL_RE = re.compile(r"(\d+)")
 def read_json(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -49,10 +45,13 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
         return []
     items: list[dict[str, Any]] = []
     with path.open("r", encoding="utf-8-sig") as handle:
-        for line in handle:
+        for line_number, line in enumerate(handle, 1):
             line = line.strip()
             if line:
-                items.append(json.loads(line))
+                try:
+                    items.append(json.loads(line))
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"{path.name}: line {line_number}: {exc.msg}") from exc
     return items
 
 
@@ -60,12 +59,13 @@ def pin_type_name(code: int) -> str:
     return PIN_TYPE_MAP.get(code, f"Code_{code}")
 
 
-def is_power_name(name: str) -> bool:
-    return bool(name and POWER_RE.search(name))
-
-
-def is_ground_name(name: str) -> bool:
-    return bool(name and GROUND_RE.search(name))
+def raw_bool(value):
+    if value in (True, False) and isinstance(value, bool): return value
+    if isinstance(value, int) and value in (0, 1): return bool(value)
+    if isinstance(value, str) and value.lower() in ('true', 'false', '0', '1'):
+        return value.lower() in ('true', '1')
+    if value is None: return False
+    raise ValueError(f"invalid raw boolean: {value!r}")
 
 
 def is_ic_ref(ref_des: str, pin_count: int, raw_is_ic: bool) -> bool:
@@ -96,10 +96,15 @@ def normalize(
     name: str | None = None,
 ) -> DesignModel:
     raw_design = read_json(raw_dir / "design.json")
+    if raw_design.get("schemaVersion", "sch-data/raw/1.0") != "sch-data/raw/1.0":
+        raise ValueError("unsupported raw schemaVersion")
     raw_pages = read_jsonl(raw_dir / "pages.jsonl")
     raw_components = read_jsonl(raw_dir / "components.jsonl")
     raw_pins = read_jsonl(raw_dir / "pins.jsonl")
     raw_nets = read_jsonl(raw_dir / "nets.jsonl")
+    extraction_errors = read_jsonl(raw_dir / "errors.jsonl")
+    if any(e.get('kind') in ('fatal', 'pin', 'net', 'net-member') or e.get('severity') in ('High', 'Critical') for e in extraction_errors):
+        raise ValueError("提取不完整（致命错误）: " + str(extraction_errors))
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -109,6 +114,8 @@ def normalize(
 
     for raw in raw_components:
         component_key = str(raw.get("componentKey") or "")
+        if not component_key or component_key in component_id_by_key:
+            raise ValueError("empty/duplicate componentKey; cannot safely associate pins")
         page = str(raw.get("page") or "")
         ref_des = str(raw.get("refDes") or "")
         pin_count = int(raw.get("pinCount") or 0)
@@ -143,11 +150,11 @@ def normalize(
                 page=page,
                 occurrence_path=str(raw.get("occurrencePath") or ""),
                 pin_count=pin_count,
-                is_ic=is_ic_ref(ref_des, pin_count, bool(raw.get("isIc"))),
+                is_ic=is_ic_ref(ref_des, pin_count, raw_bool(raw.get("isIc"))),
                 location_x=int(raw.get("locationX") or 0),
                 location_y=int(raw.get("locationY") or 0),
                 rotation=int(raw.get("rotation") or 0),
-                is_mirrored=bool(raw.get("mirrored")),
+                is_mirrored=raw_bool(raw.get("mirrored")),
                 properties=properties,
             )
         )
@@ -160,6 +167,8 @@ def normalize(
 
     for raw in raw_nets:
         net_key = str(raw.get("netKey") or "")
+        if not net_key or net_key in net_id_by_key:
+            raise ValueError("empty/duplicate netKey; cannot safely associate pins")
         page = str(raw.get("page") or "")
         display_name = str(
             raw.get("displayName")
@@ -172,13 +181,17 @@ def normalize(
         net_id = unique_id(base_id, used_net_ids)
         net_id_by_key[net_key] = net_id
 
-        ground = bool(raw.get("isGround")) or is_ground_name(display_name)
-        power = (bool(raw.get("isPower")) or is_power_name(display_name)) and not ground
+        ground = is_ground_name(display_name)
+        power = is_power_name(display_name) and not ground
+        if not display_name or display_name.startswith('net_'):
+            ground = raw_bool(raw.get('isGround'))
+            power = raw_bool(raw.get('isPower')) and not ground
 
         members: list[NetMemberModel] = []
         for member_raw in raw.get("members") or []:
             component_key = str(member_raw.get("componentKey") or "")
             component_id = component_id_by_key.get(component_key, "")
+            if not component_id: raise ValueError("unknown componentKey in net member: " + component_key)
             component = component_by_id.get(component_id)
             pin_number = str(member_raw.get("pinNumber") or "")
             pin_name = str(member_raw.get("pinName") or "")
@@ -201,6 +214,7 @@ def normalize(
                 name=str(raw.get("name") or ""),
                 display_name=display_name,
                 page=page,
+                pages=[str(p) for p in raw.get('pages', [])] or [page],
                 is_power=power,
                 is_ground=ground,
                 pin_count=len(members),
@@ -218,10 +232,12 @@ def normalize(
     pins: list[PinModel] = []
     pin_id_by_key: dict[str, str] = {}
     pin_id_by_component_pin: dict[tuple[str, str, str], str] = {}
+    used_pin_ids = set()
 
     for raw in raw_pins:
         component_key = str(raw.get("componentKey") or "")
         component_id = component_id_by_key.get(component_key, "")
+        if not component_id: raise ValueError("unknown componentKey in pin: " + component_key)
         component = component_by_id.get(component_id)
         ref_des = str(raw.get("refDes") or (component.ref_des if component else ""))
         page = str(raw.get("page") or (component.page if component else ""))
@@ -229,12 +245,15 @@ def normalize(
         pin_name = str(raw.get("pinName") or "")
         pin_index = int(raw.get("pinIndex") or 0)
         pin_key = str(raw.get("pinKey") or f"{component_key}|{pin_number}|{pin_name}|{pin_index}")
-        pin_id = f"{component_id or design_id}/{pin_number or pin_index}#{pin_index}"
+        if pin_key in pin_id_by_key:
+            raise ValueError("duplicate pinKey")
+        pin_id = unique_id(f"{component_id or design_id}/{pin_number or pin_index}#{pin_index}", used_pin_ids)
         pin_id_by_key[pin_key] = pin_id
         pin_id_by_component_pin.setdefault((component_key, pin_number, pin_name), pin_id)
 
         net_key = str(raw.get("netKey") or "")
         net_id = net_id_by_key.get(net_key, "")
+        if net_key and not net_id: raise ValueError("unknown netKey in pin: " + net_key)
         net = net_by_id.get(net_id)
         net_name = net.display_name if net else str(raw.get("netName") or "")
         ground = bool(net and net.is_ground) or is_ground_name(net_name) or is_ground_name(pin_name)
@@ -257,7 +276,7 @@ def normalize(
                 type_code=int(raw.get("pinTypeCode") or 0),
                 net_id=net_id,
                 net_name=net_name,
-                is_no_connect=bool(raw.get("isNoConnect")),
+                is_no_connect=raw_bool(raw.get("isNoConnect")),
                 is_power=power,
                 is_ground=ground,
             )
@@ -313,7 +332,8 @@ def normalize(
         annotations=[SchematicAnnotation.model_validate(a) for a in read_jsonl(raw_dir / "annotations.jsonl")],
         source_kind=str(raw_design.get("sourceKind") or ""),
         extraction_confidence=str(raw_design.get("extractionConfidence") or ""),
-        human_reviewed=bool(raw_design.get("humanReviewed")),
+        human_reviewed=raw_bool(raw_design.get("humanReviewed")),
+        extraction_errors=extraction_errors,
         pending_review_count=int(raw_design.get("pendingReviewCount") or 0),
         reviewer=str(raw_design.get("reviewer") or ""),
         reviewed_utc=raw_design.get("reviewedUtc"),
@@ -331,6 +351,9 @@ def normalize(
         nets=nets,
     )
 
+    for key, actual in [('pageCount',len(pages)),('componentCount',len(components)),('pinCount',len(pins)),('netCount',len(nets))]:
+        if key in raw_design and raw_design[key] != actual:
+            raise ValueError(f'提取计数不一致: {key} expected={raw_design[key]} actual={actual}')
     return model
 
 

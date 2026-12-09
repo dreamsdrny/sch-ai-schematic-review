@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using SchAi.Core.Models;
+using SchAi.Core.Services;
 
 namespace SchAi.Adapter.Capture;
 
@@ -29,7 +30,7 @@ public sealed class CaptureTclAdapter
             return result;
         }
 
-        if (source.Kind == DesignFileKind.Sch)
+        if (source.Kind is not (DesignFileKind.Dsn or DesignFileKind.Dsh or DesignFileKind.Opj))
         {
             result.Error =
                 "PSpice .sch files are not supported by the OrCAD Capture Tcl database. " +
@@ -74,62 +75,26 @@ public sealed class CaptureTclAdapter
 
         startInfo.Environment["CDS_INST_DIR"] = _options.InstallRoot;
 
-        using var process = new Process { StartInfo = startInfo };
-        var stdout = new System.Text.StringBuilder();
-        var stderr = new System.Text.StringBuilder();
-
-        process.OutputDataReceived += (_, e) =>
-        {
-            if (e.Data is not null)
-            {
-                stdout.AppendLine(e.Data);
-            }
-        };
-        process.ErrorDataReceived += (_, e) =>
-        {
-            if (e.Data is not null)
-            {
-                stderr.AppendLine(e.Data);
-            }
-        };
-
         try
         {
-            process.Start();
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(30, _options.TimeoutSeconds)));
-
-            try
-            {
-                await process.WaitForExitAsync(timeout.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-
-                result.Error = $"Capture Tcl extraction timed out after {_options.TimeoutSeconds} seconds.";
-            }
-
-            result.ExitCode = process.HasExited ? process.ExitCode : -1;
-            result.StdOut = stdout.ToString();
-            result.StdErr = stderr.ToString();
-
-            File.WriteAllText(logPath, BuildLog(result));
+            cancellationToken.ThrowIfCancellationRequested();
+            ProcessArtifacts.Prepare(extractDirectory, "summary.json", "design.json", "pages.jsonl", "components.jsonl", "pins.jsonl", "nets.jsonl", "errors.jsonl", "annotations.jsonl", "graphics.jsonl");
+            var execution = await new ExternalProcessRunner().RunAsync(startInfo,
+                TimeSpan.FromSeconds(Math.Max(30, _options.TimeoutSeconds)), cancellationToken).ConfigureAwait(false);
+            result.ExitCode = execution.ExitCode;
+            result.StdOut = execution.StdOut;
+            result.StdErr = execution.StdErr;
+            result.Error = execution.Error;
+            DiagnosticLog.WriteProcess(logPath, execution);
 
             var summaryPath = Path.Combine(extractDirectory, "summary.json");
-            var designPath = Path.Combine(extractDirectory, "design.json");
-            result.Success = result.ExitCode == 0 &&
-                             (File.Exists(summaryPath) || File.Exists(designPath));
+            result.Success = execution.Success && new[] { "summary.json", "design.json", "pages.jsonl",
+                "components.jsonl", "pins.jsonl", "nets.jsonl", "errors.jsonl" }.All(n => File.Exists(Path.Combine(extractDirectory, n)));
 
             if (File.Exists(summaryPath))
             {
                 result.Counts = ReadSummary(summaryPath);
+                if (result.Counts.GetValueOrDefault("pageCount") <= 0) result.Success = false;
             }
 
             if (!result.Success && string.IsNullOrWhiteSpace(result.Error))
@@ -141,7 +106,9 @@ public sealed class CaptureTclAdapter
         }
         catch (Exception ex)
         {
+            result.Success = false;
             result.Error = ex.Message;
+            DiagnosticLog.Write("Capture 提取", ex);
             try
             {
                 File.WriteAllText(logPath, BuildLog(result));
@@ -167,8 +134,6 @@ public sealed class CaptureTclAdapter
     private static Dictionary<string, int> ReadSummary(string summaryPath)
     {
         var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
             using var document = JsonDocument.Parse(File.ReadAllText(summaryPath));
             foreach (var property in document.RootElement.EnumerateObject())
             {
@@ -177,12 +142,6 @@ public sealed class CaptureTclAdapter
                     counts[property.Name] = value;
                 }
             }
-        }
-        catch
-        {
-            // A malformed summary should not fail the extraction result.
-        }
-
         return counts;
     }
 

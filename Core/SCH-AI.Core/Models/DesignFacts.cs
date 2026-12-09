@@ -20,6 +20,7 @@ public sealed class DesignFacts
 
 public sealed class FactPowerRail
 {
+    public string NetId { get; set; } = string.Empty;
     public string Net { get; set; } = string.Empty;
     public string Voltage { get; set; } = string.Empty;
     public List<string> SourceRefs { get; set; } = new();
@@ -32,6 +33,7 @@ public sealed class FactPowerRail
 
 public sealed class FactComponent
 {
+    public string ComponentId { get; set; } = string.Empty;
     public string RefDes { get; set; } = string.Empty;
     public string Value { get; set; } = string.Empty;
     public string PartNumber { get; set; } = string.Empty;
@@ -43,6 +45,7 @@ public sealed class FactComponent
 
 public sealed class FactConnector
 {
+    public string ComponentId { get; set; } = string.Empty;
     public string RefDes { get; set; } = string.Empty;
     public string Value { get; set; } = string.Empty;
     public int PinCount { get; set; }
@@ -55,6 +58,7 @@ public sealed class FactConnector
 
 public sealed class FactClock
 {
+    public string ComponentId { get; set; } = string.Empty;
     public string RefDes { get; set; } = string.Empty;
     public string Value { get; set; } = string.Empty;
     public string Kind { get; set; } = string.Empty;
@@ -66,6 +70,7 @@ public sealed class FactClock
 
 public sealed class FactReset
 {
+    public string NetId { get; set; } = string.Empty;
     public string Net { get; set; } = string.Empty;
     public List<string> Drivers { get; set; } = new();
     public List<string> Receivers { get; set; } = new();
@@ -78,6 +83,8 @@ public sealed class FactReset
 
 public sealed class FactJtagPin
 {
+    public string ComponentId { get; set; } = string.Empty;
+    public string PinId { get; set; } = string.Empty;
     public string RefDes { get; set; } = string.Empty;
     public string PinNumber { get; set; } = string.Empty;
     public string PinName { get; set; } = string.Empty;
@@ -88,6 +95,7 @@ public sealed class FactJtagPin
 
 public sealed class FactTestPoint
 {
+    public string ComponentId { get; set; } = string.Empty;
     public string RefDes { get; set; } = string.Empty;
     public string Net { get; set; } = string.Empty;
     public string NearGroundTp { get; set; } = string.Empty;
@@ -96,6 +104,8 @@ public sealed class FactTestPoint
 
 public sealed class FactDiffPair
 {
+    public string PositiveId { get; set; } = string.Empty;
+    public string NegativeId { get; set; } = string.Empty;
     public string Base { get; set; } = string.Empty;
     public string Positive { get; set; } = string.Empty;
     public string Negative { get; set; } = string.Empty;

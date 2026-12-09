@@ -1,6 +1,6 @@
-using System.Globalization;
 using System.Text.RegularExpressions;
 using SchAi.Core.Models;
+using SchAi.Core.Services;
 
 namespace SchAi.Engine.Checklist;
 
@@ -299,29 +299,6 @@ public sealed partial class ChecklistEvaluator
 
     internal static bool TryValue(string text, bool capacitor, out double value)
     {
-        value = 0;
-        text = text.Trim().Replace("μ", "u").Replace("µ", "u").Replace("Ω", "");
-        text = Regex.Replace(text, capacitor ? "(?i)F$" : "(?i)ohms?$", "").Trim();
-        var match = Regex.Match(text, @"^(?<n>\d+(?:\.\d+)?)\s*(?<u>[RrKkMmGgPpNnUu]?)(?<tail>\d*)$");
-        if (!match.Success) return false;
-        var number = match.Groups["n"].Value;
-        var tail = match.Groups["tail"].Value;
-        if (tail.Length > 0) number += "." + tail;
-        if (!double.TryParse(number, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var parsed)) return false;
-        var unit = match.Groups["u"].Value;
-        var factor = unit.ToLowerInvariant() switch
-        {
-            "p" when capacitor => 1e-12,
-            "n" when capacitor => 1e-9,
-            "u" when capacitor => 1e-6,
-            "m" => capacitor ? 1e-3 : 1e6,
-            "k" when !capacitor => 1e3,
-            "g" when !capacitor => 1e9,
-            "r" when !capacitor => 1,
-            "" => 1,
-            _ => double.NaN
-        };
-        value = parsed * factor;
-        return double.IsFinite(value);
+        return ComponentValueParser.TryParse(text, capacitor, out value);
     }
 }

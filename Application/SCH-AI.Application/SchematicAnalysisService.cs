@@ -19,8 +19,11 @@ public sealed class AnalysisRunOptions
     public string? ReportOutputPath { get; set; }
 }
 
+public enum AnalysisOutcome { Failed, Completed, DraftSaved, Cancelled }
+
 public sealed class AnalysisRunResult
 {
+    public AnalysisOutcome Outcome { get; set; } = AnalysisOutcome.Failed;
     public bool Success { get; set; }
     public string? Error { get; set; }
     public DesignModel? Design { get; set; }
@@ -59,7 +62,15 @@ public sealed class SchematicAnalysisService
         _reportWriter = new ChecklistReportWriter();
     }
 
-    public async Task<AnalysisRunResult> RunAsync(
+    public Task<AnalysisRunResult> RunAsync(
+        string projectId,
+        DesignManifest design,
+        AnalysisRunOptions options,
+        IProgress<string>? progress = null,
+        CancellationToken cancellationToken = default) =>
+        Task.Run(() => RunCoreAsync(projectId, design, options, progress, cancellationToken));
+
+    private async Task<AnalysisRunResult> RunCoreAsync(
         string projectId,
         DesignManifest design,
         AnalysisRunOptions options,
@@ -67,15 +78,41 @@ public sealed class SchematicAnalysisService
         CancellationToken cancellationToken = default)
     {
         var result = new AnalysisRunResult();
-        var resume = options.ResumePdfRunId is not null && design.SourceKind.Equals("Pdf", StringComparison.OrdinalIgnoreCase);
-        var run = resume
-            ? _workspace.LoadDesign(projectId, design.DesignId).Runs.First(r => r.RunId == options.ResumePdfRunId &&
-                r.Status is "NeedsReview" or "ReviewFailed")
-            : _workspace.CreateRun(projectId, design.DesignId);
-        result.Run = run;
+        var isPdf = string.Equals(design.SourceKind, "Pdf", StringComparison.OrdinalIgnoreCase);
+        var resume = options.ResumePdfRunId is not null && isPdf;
+        DesignRunInfo? run = null;
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            design = _workspace.LoadDesign(projectId, design.DesignId);
+            run = resume
+                ? _workspace.LoadDesign(projectId, design.DesignId).Runs.FirstOrDefault(r => r.RunId == options.ResumePdfRunId &&
+                    RunStatus.IsReviewable(r.Status))
+                    ?? throw new InvalidOperationException("PDF 确认草稿不存在或状态已变化，请重新选择草稿或重新提取。")
+                : _workspace.CreateRun(projectId, design.DesignId);
+            result.Run = run;
+            var expectedPaths = _workspace.GetRunPaths(projectId, design.DesignId, run.RunId);
+            foreach (var pair in new[] { (run.ExtractDirectory, expectedPaths.ExtractRoot),
+                         (run.ModelDirectory, expectedPaths.ModelRoot), (run.ChecksDirectory, expectedPaths.ChecksRoot) })
+                if (!Path.GetFullPath(pair.Item1).Equals(Path.GetFullPath(pair.Item2), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("运行清单路径不属于当前工作区，已拒绝读写。");
+            if (!Enum.TryParse<DesignFileKind>(design.SourceKind, true, out var kind) || !kind.IsSupported())
+                throw new NotSupportedException("不支持的原理图类型。");
+            using var sourceLease = design.ResolvedDsnPath is null ? null : new FileStream(design.ResolvedDsnPath,
+                FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (design.ResolvedDsnPath is not null && !string.Equals(design.SourceHash,
+                    await FileHasher.ComputeSha256Async(design.ResolvedDsnPath, cancellationToken), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("归档原理图 SHA256 与清单不一致，已停止分析。");
+            if (resume)
+            {
+                var reviewPath = Path.Combine(run.ExtractDirectory, "pdf-review.json");
+                // Hash must be checked even when an older editable draft requires GUI repair.
+                using var reviewJson = System.Text.Json.JsonDocument.Parse(File.ReadAllText(reviewPath));
+                var reviewHash = reviewJson.RootElement.GetProperty("sourceHash").GetString();
+                if (!string.Equals(reviewHash, design.SourceHash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("PDF 草稿与原理图 SHA256 不匹配，请重新提取。");
+            }
             string? rulesSnapshot = null;
             if (!string.IsNullOrWhiteSpace(options.ImpedanceRulesPath))
             {
@@ -96,21 +133,13 @@ public sealed class SchematicAnalysisService
             }
             if (!string.IsNullOrWhiteSpace(options.ReportOutputPath))
             {
-                var output = Path.GetFullPath(options.ReportOutputPath);
-                if (Path.GetExtension(output).ToLowerInvariant() is not (".xlsx" or ".xls"))
-                    throw new NotSupportedException("报告格式必须为 .xlsx 或 .xls。");
-                if (new[] { design.SourcePath, options.ChecklistTemplatePath, design.ResolvedDsnPath }
-                    .Where(p => !string.IsNullOrWhiteSpace(p))
-                    .Any(p => Path.GetFullPath(p!).Equals(output, StringComparison.OrdinalIgnoreCase)))
-                    throw new InvalidOperationException("报告不能覆盖原理图或检查表模板。");
+                ReportPathValidator.Validate(options.ReportOutputPath, new[] { design.SourcePath, options.ChecklistTemplatePath, design.ResolvedDsnPath }
+                    .Concat(ReportHistory.Paths(_workspace.GetProjectPaths(projectId).ProjectRoot)).ToArray());
             }
             var isPspice = design.SourceKind.Equals("Sch", StringComparison.OrdinalIgnoreCase);
-            var isPdf = design.SourceKind.Equals("Pdf", StringComparison.OrdinalIgnoreCase);
             var source = new DesignSource(
                 design.SourcePath,
-                Enum.TryParse<DesignFileKind>(design.SourceKind, out var kind)
-                    ? kind
-                    : DesignFileKind.Unsupported,
+                kind,
                 design.ResolvedDsnPath,
                 design.SourceSize,
                 design.SourceHash);
@@ -126,11 +155,13 @@ public sealed class SchematicAnalysisService
                 : isPspice
                 ? await _pspice.ExtractAsync(source, run.ExtractDirectory, cancellationToken)
                 : await _capture.ExtractAsync(source, run.ExtractDirectory, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             if (!extraction.Success)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 result.Error = extraction.Error ??
                     (isPspice ? "PSpice .sch extraction failed." : "Capture extraction failed.");
-                _workspace.CompleteRun(projectId, design.DesignId, run.RunId, "ExtractFailed", result.Error);
+                _workspace.CompleteRun(projectId, design.DesignId, run.RunId, RunStatus.ExtractFailed, result.Error);
                 progress?.Report("[ERROR] " + result.Error);
                 return result;
             }
@@ -139,17 +170,21 @@ public sealed class SchematicAnalysisService
             {
                 var reviewPath = Path.Combine(run.ExtractDirectory, "pdf-review.json");
                 progress?.Report("PDF 候选已提取，等待人工确认；未批准关系不会进入网表。");
-                _workspace.CompleteRun(projectId, design.DesignId, run.RunId, "NeedsReview");
+                _workspace.CompleteRun(projectId, design.DesignId, run.RunId, RunStatus.NeedsReview);
                 if (options.ReviewPdfAsync is null || !await options.ReviewPdfAsync(reviewPath, cancellationToken))
                 {
-                    result.Error = $"PDF 尚未人工确认，未生成检查报告。候选与预览保存在 {reviewPath}";
+                    cancellationToken.ThrowIfCancellationRequested();
+                    result.Outcome = AnalysisOutcome.DraftSaved;
+                    progress?.Report($"PDF 草稿已保留，未生成检查报告。可下次继续确认: {reviewPath}");
                     return result;
                 }
                 extraction = await _pdf.ApplyReviewAsync(source, run.ExtractDirectory, reviewPath, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!extraction.Success)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     result.Error = extraction.Error;
-                    _workspace.CompleteRun(projectId, design.DesignId, run.RunId, "ReviewFailed", result.Error);
+                    _workspace.CompleteRun(projectId, design.DesignId, run.RunId, RunStatus.ReviewFailed, result.Error);
                     return result;
                 }
             }
@@ -167,11 +202,13 @@ public sealed class SchematicAnalysisService
                 design.SourcePath,
                 design.DisplayName,
                 cancellationToken, rulesSnapshot);
+            cancellationToken.ThrowIfCancellationRequested();
 
             if (!parse.Success)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 result.Error = parse.Error ?? "Python parser failed.";
-                _workspace.CompleteRun(projectId, design.DesignId, run.RunId, "ParseFailed", result.Error);
+                _workspace.CompleteRun(projectId, design.DesignId, run.RunId, isPdf ? RunStatus.ReviewFailed : RunStatus.ParseFailed, result.Error);
                 progress?.Report("[ERROR] " + result.Error);
                 return result;
             }
@@ -184,7 +221,7 @@ public sealed class SchematicAnalysisService
             if (designModel is null || analysis is null)
             {
                 result.Error = "Parser output is missing design.json or analysis.json.";
-                _workspace.CompleteRun(projectId, design.DesignId, run.RunId, "ParseFailed", result.Error);
+                _workspace.CompleteRun(projectId, design.DesignId, run.RunId, isPdf ? RunStatus.ReviewFailed : RunStatus.ParseFailed, result.Error);
                 progress?.Report("[ERROR] " + result.Error);
                 return result;
             }
@@ -219,14 +256,11 @@ public sealed class SchematicAnalysisService
                     : Path.GetFullPath(options.ReportOutputPath);
                 if (reportPath.Equals(Path.GetFullPath(design.SourcePath), StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("报告不能覆盖原理图源文件。");
-                await Task.Run(() => _reportWriter.Write(
-                    templatePath, reportPath, project.Name, options.ReviewMembers,
+                await Task.Run(() => ReportCommitter.Commit(reportPath, Path.Combine(run.ChecksDirectory, "checklist-results.json"), checklist,
+                    staged => _reportWriter.Write(templatePath, staged, project.Name, options.ReviewMembers,
                     designModel, analysis, checklist, facts,
                     isPdf ? JsonFileStore.Read<PdfReviewDocument>(Path.Combine(run.ExtractDirectory, "pdf-review.json")) : null,
-                    highspeed), cancellationToken);
-
-                checklist.ReportPath = reportPath;
-                JsonFileStore.Write(Path.Combine(run.ChecksDirectory, "checklist-results.json"), checklist);
+                    highspeed, cancellationToken), cancellationToken), cancellationToken);
 
                 result.Checklist = checklist;
                 result.ReportPath = reportPath;
@@ -245,16 +279,26 @@ public sealed class SchematicAnalysisService
                 projectId,
                 design.DesignId,
                 run.RunId,
-                "Completed",
+                RunStatus.Completed,
                 null,
                 designModel.Summary);
             result.Success = true;
+            result.Outcome = AnalysisOutcome.Completed;
             return result;
         }
         catch (Exception ex)
         {
+            DiagnosticLog.Write("分析编排", ex);
+            var cancelled = ex is OperationCanceledException;
+            result.Outcome = cancelled ? AnalysisOutcome.Cancelled : AnalysisOutcome.Failed;
             result.Error = ex.Message;
-            _workspace.CompleteRun(projectId, design.DesignId, run.RunId, "Failed", ex.Message);
+            if (run is not null)
+            {
+                var status = isPdf && File.Exists(Path.Combine(run.ExtractDirectory, "pdf-review.json"))
+                    ? RunStatus.ReviewFailed : cancelled ? RunStatus.Cancelled : RunStatus.Failed;
+                try { _workspace.CompleteRun(projectId, design.DesignId, run.RunId, status, ex.Message); }
+                catch (Exception stateError) { progress?.Report("[ERROR] 保存运行状态失败: " + stateError); }
+            }
             progress?.Report("[ERROR] " + ex);
             return result;
         }

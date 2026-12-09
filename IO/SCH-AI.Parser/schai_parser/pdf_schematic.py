@@ -18,7 +18,7 @@ import traceback
 from collections import defaultdict
 from pathlib import Path
 
-from .pdf_geometry import Segment, Union, connected_segments, nearest_segment
+from .pdf_geometry import Segment, SegmentIndex, Union, connected_segments, nearest_segment
 from .impedance import parse_impedance, RATE_RE
 
 REF = re.compile(r"^(?:R|C|L|U|IC|Q|D|J|CN|P|TP|FB|F|Y|X|VR|RV)\d+[A-Z]?$", re.I)
@@ -28,7 +28,7 @@ MARKER = re.compile(r"(?:\[\s*\d+(?:\s*[,./-]\s*\d+)*\s*\]|(?:PAGE|SHEET)\s*\d+)
 
 
 def write_json(path: Path, payload: dict) -> None:
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
 
 
 def center(box: list[float]) -> tuple[float, float]:
@@ -164,6 +164,7 @@ def detect_page(number: int, width: float, height: float, words: list[dict], lin
         inside(center([*line.a, *line.b]), box, -0.5) or
         (inside(line.a, box, .5) and inside(line.b, box, .5)) for box in bodies)]
     roots, crossings = connected_segments(wires, [], 1.5 if mode == "vector" else 2)
+    wire_index = SegmentIndex(wires)
     # Join horizontally adjacent words into note lines (e.g. '100 Ohm differential').
     # They remain review candidates, never automatic constraints or net labels.
     note_lines: list[list[dict]] = []
@@ -224,7 +225,7 @@ def detect_page(number: int, width: float, height: float, words: list[dict], lin
             continue
         if any(inside(center(word["bbox"]), box) for box in bodies):
             continue
-        idx = nearest_segment(center(word["bbox"]), wires, 14, roots)
+        idx = nearest_segment(center(word["bbox"]), wires, 14, roots, wire_index)
         if idx is not None:
             point = center(word["bbox"])
             # Position of label-to-wire association remains editable during review.
@@ -262,7 +263,7 @@ def extract_pdf(source: Path, out: Path, name: str | None = None, *, ocr: str = 
     import pymupdf
     from PIL import Image
     out.mkdir(parents=True, exist_ok=True)
-    source_hash = hashlib.sha256(source.read_bytes()).hexdigest().upper()
+    source_hash = hashlib.sha256(source.read_bytes()).hexdigest()
     items, pages = [], []
     with pymupdf.open(source) as document:
         if document.needs_pass:
@@ -276,6 +277,8 @@ def extract_pdf(source: Path, out: Path, name: str | None = None, *, ocr: str = 
             # This changes only the in-memory document, never saves the source PDF.
             page.set_rotation(0)
             words = [{"text": w[4], "bbox": list(w[:4]), "ocrConfidence": None} for w in page.get_text("words")]
+            if len(words) > 50000:
+                raise ValueError("PDF 单页文字超过 50000 项，请裁剪有效区域。")
             lines, boxes, dots = vector_geometry(page)
             # Raster-only or sparse hybrid pages must not silently become empty netlists.
             image_area = sum(info["bbox"][2] - info["bbox"][0] > page.rect.width * .3 and
@@ -327,25 +330,37 @@ def materialize(review: dict, out: Path) -> dict:
     if review.get("schemaVersion") != "schai/pdf-review/1.0":
         raise ValueError("不支持的 PDF 确认文件版本。")
     items = review["candidates"]
+    if not isinstance(items, list) or len(items) > 100000:
+        raise ValueError("PDF 候选必须为数组且不超过 100000 项。")
     page_by_number = {p["number"]: p for p in review["pages"]}
     if len(page_by_number) != len(review["pages"]) or not page_by_number:
         raise ValueError("PDF 页面编号重复或为空。")
+    for page in review["pages"]:
+        if not all(isinstance(page.get(key), (int, float)) and not isinstance(page[key], bool) and
+                   math.isfinite(page[key]) and 0 < page[key] <= 100000 for key in ("width", "height")):
+            raise ValueError("PDF 页面尺寸不合法。")
     if len({c["id"] for c in items}) != len(items):
         raise ValueError("PDF 候选 ID 重复，无法安全关联。")
     valid_kinds = {"component", "pin", "label", "wire", "junction", "crossing", "crossPage", "marker", "annotation"}
     for c in items:
+        box = c.get("bbox")
+        if not isinstance(box, list) or len(box) != 4 or not all(
+                isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in box):
+            raise ValueError(f"{c.get('id')}: bbox 必须包含四个有限坐标。")
+        if box[0] > box[2] or box[1] > box[3]:
+            raise ValueError(f"{c.get('id')}: bbox 范围倒置。")
         if c["kind"] not in valid_kinds or c["decision"] not in {"Accepted", "Rejected", "Pending"}:
             raise ValueError(f"{c['id']}: Kind 或 Decision 不合法。")
         if c["page"] not in page_by_number:
             raise ValueError(f"{c['id']}: 页面不存在。")
         page = page_by_number[c["page"]]
-        if not math.isfinite(c["x"]) or not math.isfinite(c["y"]) or not inside((c["x"], c["y"]), [0, 0, page["width"], page["height"]], 3):
+        if not all(isinstance(c.get(key), (int, float)) and not isinstance(c[key], bool) and math.isfinite(c[key]) for key in ("x", "y")) or not inside((c["x"], c["y"]), [0, 0, page["width"], page["height"]], 3):
             raise ValueError(f"{c['id']}: 坐标超出页面或不合法。")
         if c["kind"] == "wire":
             if "segmentIndex" in c and not 0 <= c["segmentIndex"] < len(page["segments"]):
                 raise ValueError(f"{c['id']}: 线段索引无效。")
             end = (c.get("x2", 0), c.get("y2", 0))
-            if not all(math.isfinite(v) for v in end) or not inside(end, [0, 0, page["width"], page["height"]], 3):
+            if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in end) or not inside(end, [0, 0, page["width"], page["height"]], 3):
                 raise ValueError(f"{c['id']}: 线段终点超出页面。")
             if math.dist((c["x"], c["y"]), end) < .5:
                 raise ValueError(f"{c['id']}: 线段长度不足。")
@@ -379,12 +394,13 @@ def materialize(review: dict, out: Path) -> dict:
                  for c in accepted if c["page"] == number and c["kind"] == "wire"]
         dots = [(c["x"], c["y"]) for c in accepted if c["page"] == number and c["kind"] == "junction"]
         roots, _ = connected_segments(lines, dots, 1.5 if page["mode"] == "vector" else 2)
+        line_index = SegmentIndex(lines)
         roots_to_group: dict[int, int] = {}
         same_names: dict[str, list[int]] = defaultdict(list)
         for c in accepted:
             if c["page"] != number or c["kind"] not in {"pin", "label"}:
                 continue
-            idx = nearest_segment((c["x"], c["y"]), lines, 3, roots)
+            idx = nearest_segment((c["x"], c["y"]), lines, 3, roots, line_index)
             if idx is None:
                 raise ValueError(f"{c['id']}: 坐标没有唯一邻近线段，请修正或拒绝候选。")
             root = roots[idx]
@@ -451,6 +467,7 @@ def materialize(review: dict, out: Path) -> dict:
                          "PDFBounds": json.dumps(c["bbox"]), "PDFPosition": f"{c['x']},{c['y']}",
                          "PDFConfidence": c["confidence"], "PDFHumanDecision": "Accepted"}})
         nets.append({"netKey": key, "name": net_name, "displayName": net_name, "page": f"PDF-{min(group['pages'])}",
+                     "pages": [f"PDF-{p}" for p in sorted(group['pages'])],
                      "aliases": names, "members": members, "properties": {"Source": "PDF", "HumanReviewed": "true",
                      "PDFPages": ",".join(str(p) for p in sorted(group["pages"])),
                      "PDFLabelCandidates": ",".join(c["id"] for c in group["labels"])}})
@@ -498,7 +515,7 @@ def main(argv: list[str] | None = None) -> int:
         source, out = Path(args.input).resolve(), Path(args.out).resolve()
         if args.apply_review:
             review = json.loads(Path(args.apply_review).read_text(encoding="utf-8"))
-            if review["sourceHash"] != hashlib.sha256(source.read_bytes()).hexdigest().upper():
+            if review["sourceHash"].lower() != hashlib.sha256(source.read_bytes()).hexdigest():
                 raise ValueError("PDF 确认文件与输入 SHA256 不匹配，请重新提取。")
             if not review.get("completed"):
                 raise ValueError("请先人工确认 PDF 候选再导出网表。")

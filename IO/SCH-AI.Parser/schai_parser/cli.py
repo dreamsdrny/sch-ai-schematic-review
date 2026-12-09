@@ -50,12 +50,9 @@ def main(argv: list[str] | None = None) -> int:
             if netmap_path.exists():
                 applied = apply_netmap(model, load_netmap(netmap_path))
                 print(f"NETMAP: applied to {applied} nets from {netmap_path}")
-        facts = extract_facts(model)
-        write_facts(facts, out_dir)
         rules = load_rules(Path(args.impedance_rules).resolve() if args.impedance_rules else None)
         highspeed = classify(model, rules, args.impedance_rules or "builtin advisory rules")
-        write_highspeed(highspeed, out_dir)
-        write_model(model, out_dir)
+        facts = extract_facts(model)
 
         analysis = analyze(model, facts)
         for net in highspeed.nets:
@@ -73,6 +70,9 @@ def main(argv: list[str] | None = None) -> int:
             analysis.findings.append(CheckFinding(rule_id="IMP-002", title="阻抗/速率注释尚未明确绑定网络",
                 status="Unknown", severity="Low", page=annotation.page,
                 message=annotation.text, evidence=annotation.evidence))
+        write_facts(facts, out_dir)
+        write_highspeed(highspeed, out_dir)
+        write_model(model, out_dir)
         write_analysis(analysis, out_dir)
 
         summary = {

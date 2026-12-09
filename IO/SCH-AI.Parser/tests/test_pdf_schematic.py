@@ -224,6 +224,18 @@ def test_four_stroke_crossing_does_not_short_without_dot():
     assert len(set(connected_segments(lines, [(10, 10)])[0])) == 1
 
 
+@pytest.mark.parametrize("center", [0.70, 1.45, -0.05, 31.45])
+def test_four_stroke_crossing_across_neighbor_buckets(center):
+    lines = [Segment((center - 10, center), (center, center)),
+             Segment((center + .1, center), (center + 10, center)),
+             Segment((center, center - 10), (center, center)),
+             Segment((center, center + .1), (center, center + 10))]
+    groups, crossings = connected_segments(lines, [])
+    assert len(set(groups)) == 2
+    assert crossings
+    assert len(set(connected_segments(lines, [(center, center)])[0])) == 1
+
+
 def test_rotated_pdf_preview_matches_geometry(tmp_path):
     source = tmp_path / "rotated.pdf"
     make_vector_pdf(source)

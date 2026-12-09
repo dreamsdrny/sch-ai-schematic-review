@@ -23,6 +23,7 @@ from .models import (
     IcRelation,
 )
 from .normalizer import natural_key
+from .electrical import is_reference
 
 BOM_REF_RE = re.compile(r"^(C|R|L|U|Q|D|FB|F|J|TP)", re.IGNORECASE)
 CONTROL_PIN_RE = re.compile(r"(RESET|NRST|POR|BOOT|INT|EN|ADC|TRST|TDI|TMS|TCK|TDO)", re.IGNORECASE)
@@ -255,7 +256,7 @@ def analyze(model: DesignModel, facts: DesignFacts | None = None) -> AnalysisRes
                         {
                             member.ref_des
                             for member in connected
-                            if member.ref_des.upper().startswith("C")
+                            if is_reference(member.ref_des, 'C')
                         },
                         key=natural_key,
                     )
@@ -365,6 +366,9 @@ def analyze(model: DesignModel, facts: DesignFacts | None = None) -> AnalysisRes
 
     ic_relations.sort(key=lambda relation: natural_key(relation.ref_des))
     findings.extend(_fact_findings(model, facts))
+    for error in model.extraction_errors:
+        findings.append(_finding('EXTRACT-001', '提取完整性需复核', 'Warning', 'High',
+            str(error.get('message', error)), str(error)))
     findings.sort(key=lambda finding: (finding.rule_id, finding.component_id or "", finding.net_id or ""))
 
     return AnalysisResult(
@@ -396,6 +400,8 @@ def _fact_findings(model: DesignModel, facts: DesignFacts) -> list[CheckFinding]
                     "High",
                     f"{jtag.ref_des}.{jtag.pin_number}({jtag.pin_name}) 是 JTAG 引脚但没有网络。",
                     jtag.ref_des,
+                    component_id=jtag.component_id or None,
+                    pin_id=jtag.pin_id or None,
                     page=jtag.page,
                 )
             )
@@ -409,11 +415,29 @@ def _fact_findings(model: DesignModel, facts: DesignFacts) -> list[CheckFinding]
                     "Low",
                     f"测试点 {test_point.ref_des} 未连接到任何网络。",
                     test_point.ref_des,
+                    component_id=test_point.component_id or None,
                     page=test_point.page,
                 )
             )
     for pair in facts.differential_pairs:
         _diff_pair_findings(pair, model, findings)
+    # Old facts files have no IDs. Resolve only an unambiguous name on the same
+    # page; never use a display name as a model ID or guess across pages.
+    components_by_ref = defaultdict(list)
+    nets_by_name = defaultdict(list)
+    for component in model.components:
+        components_by_ref[(component.ref_des, component.page)].append(component.id)
+    for net in model.nets:
+        nets_by_name[(net.display_name, net.page)].append(net.id)
+    component_ids = {c.id for c in model.components if c.id}
+    net_ids = {n.id for n in model.nets if n.id}
+    for finding in findings:
+        if finding.component_id and finding.component_id not in component_ids:
+            candidates = components_by_ref.get((finding.component_id, finding.page), [])
+            finding.component_id = candidates[0] if len(candidates) == 1 else None
+        if finding.net_id and finding.net_id not in net_ids:
+            candidates = nets_by_name.get((finding.net_id, finding.page), [])
+            finding.net_id = candidates[0] if len(candidates) == 1 else None
     return findings
 
 
@@ -429,7 +453,7 @@ def _power_rail_findings(rail: FactPowerRail, findings: list[CheckFinding]) -> N
                 "Medium",
                 f"电源网络 {label} 上有 {len(rail.load_ics)} 个 IC 负载，但未识别到电源源器件（LDO/DCDC/PMIC）。",
                 f"{label} loads={_join(rail.load_ics)}",
-                net_id=rail.net,
+                net_id=rail.net_id or rail.net,
                 page=rail.page,
             )
         )
@@ -442,7 +466,7 @@ def _power_rail_findings(rail: FactPowerRail, findings: list[CheckFinding]) -> N
                 "Medium",
                 f"电源网络 {label} 上有 IC 负载，但未识别到去耦电容。",
                 f"{label} loads={_join(rail.load_ics)}",
-                net_id=rail.net,
+                net_id=rail.net_id or rail.net,
                 page=rail.page,
             )
         )
@@ -458,7 +482,7 @@ def _clock_findings(clock: FactClock, findings: list[CheckFinding]) -> None:
                 "Medium",
                 f"时钟器件 {clock.ref_des} 没有连接任何信号网络。",
                 f"{clock.ref_des}={clock.value}",
-                component_id=clock.ref_des,
+                component_id=clock.component_id or clock.ref_des,
                 page=clock.page,
             )
         )
@@ -474,7 +498,7 @@ def _connector_findings(connector: FactConnector, findings: list[CheckFinding]) 
                 "Medium",
                 f"连接器 {connector.ref_des} 有 {len(connector.unconnected_pins)} 个引脚未连接网络。",
                 f"{connector.ref_des} pins={_join(connector.unconnected_pins)}",
-                component_id=connector.ref_des,
+                component_id=connector.component_id or connector.ref_des,
                 page=connector.page,
             )
         )
@@ -490,7 +514,7 @@ def _reset_findings(reset: FactReset, findings: list[CheckFinding]) -> None:
                 "Medium",
                 f"复位网络 {reset.net} 未识别到上拉或下拉电阻。",
                 f"{reset.net} receivers={_join(reset.receivers)}",
-                net_id=reset.net,
+                net_id=reset.net_id or reset.net,
                 page=reset.page,
             )
         )
@@ -499,9 +523,9 @@ def _reset_findings(reset: FactReset, findings: list[CheckFinding]) -> None:
 def _diff_pair_findings(
     pair: FactDiffPair, model: DesignModel, findings: list[CheckFinding]
 ) -> None:
-    pin_counts = {net.display_name: net.pin_count for net in model.nets}
-    positive = pin_counts.get(pair.positive, 0)
-    negative = pin_counts.get(pair.negative, 0)
+    pin_counts = {net.id: net.pin_count for net in model.nets}
+    positive = pin_counts.get(pair.positive_id, 0)
+    negative = pin_counts.get(pair.negative_id, 0)
     if positive != negative:
         findings.append(
             _finding(

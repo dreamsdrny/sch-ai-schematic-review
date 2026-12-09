@@ -1,0 +1,231 @@
+<Window x:Class="SchAi.Desktop.DsnViewerWindow"
+        Icon="pack://siteoforigin:,,,/Assets/Qiao_Sch.ico"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SCH-AI 原理图浏览器（OrCAD Capture 风格 · 只读）" Width="1180" Height="720"
+        MinWidth="680" MinHeight="420" ResizeMode="CanResizeWithGrip" WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}"
+        FontFamily="Microsoft YaHei UI" TextOptions.TextFormattingMode="Display">
+    <Window.Resources>
+        <Style x:Key="ViewerButton" TargetType="Button">
+            <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="Margin" Value="0,0,4,0"/>
+            <Setter Property="Background" Value="{DynamicResource FieldBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style x:Key="SearchTextBox" TargetType="TextBox">
+            <Setter Property="Padding" Value="6,4"/>
+            <Setter Property="Margin" Value="0,0,4,0"/>
+            <Setter Property="Width" Value="150"/>
+            <Setter Property="Background" Value="{DynamicResource FieldBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+        </Style>
+    </Window.Resources>
+    <DockPanel>
+        <Menu DockPanel.Dock="Top" Background="{DynamicResource ToolbarBrush}">
+            <MenuItem Header="文件">
+                <MenuItem Header="打开原理图..." Click="OpenDesign_Click" ToolTip="选择 .dsn / .opj / .dsh 文件"/>
+                <Separator/>
+                <MenuItem Header="关闭窗口" Click="CloseWindow_Click"/>
+            </MenuItem>
+            <MenuItem Header="视图">
+                <MenuItem Header="放大" Click="ZoomIn_Click" InputGestureText="滚轮"/>
+                <MenuItem Header="缩小" Click="ZoomOut_Click"/>
+                <MenuItem Header="适应内容" Click="ZoomFitContent_Click"/>
+                <MenuItem Header="适应整页" Click="ZoomFitPage_Click"/>
+                <MenuItem Header="100%" Click="ZoomReset_Click"/>
+                <Separator/>
+                <MenuItem x:Name="ShowGridItem" Header="显示网格" IsCheckable="True" IsChecked="False" Click="GridToggle_Click"/>
+                <MenuItem x:Name="ShowPinStubItem" Header="显示引脚示意" IsCheckable="True" IsChecked="True" Click="PinStubToggle_Click"/>
+            </MenuItem>
+            <MenuItem Header="帮助">
+                <MenuItem Header="使用说明" Click="Help_Click"/>
+            </MenuItem>
+        </Menu>
+        <Border DockPanel.Dock="Top" Background="{DynamicResource ToolbarBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                BorderThickness="0,0,0,1" Padding="8,5">
+            <WrapPanel VerticalAlignment="Center">
+                <Button Style="{StaticResource ViewerButton}" x:Name="OpenButton" Content="打开" Click="OpenDesign_Click" FontWeight="Bold"/>
+                <Button Style="{StaticResource ViewerButton}" x:Name="PrevPageButton" Content="◀ 上页" Click="PrevPage_Click"/>
+                <ComboBox x:Name="PageBox" Width="190" Margin="0,0,4,0" SelectionChanged="PageBox_SelectionChanged"/>
+                <Button Style="{StaticResource ViewerButton}" x:Name="NextPageButton" Content="下页 ▶" Click="NextPage_Click"/>                <Border Width="10"/>
+                <Button Style="{StaticResource ViewerButton}" Content="＋" Click="ZoomIn_Click" FontSize="14" Padding="10,2"/>
+                <Button Style="{StaticResource ViewerButton}" Content="－" Click="ZoomOut_Click" FontSize="14" Padding="10,2"/>
+                <Button Style="{StaticResource ViewerButton}" Content="适应" Click="ZoomFitContent_Click"/>
+                <Button Style="{StaticResource ViewerButton}" Content="整页" Click="ZoomFitPage_Click"/>
+                <TextBlock Text="缩放" VerticalAlignment="Center" Margin="10,0,6,0" Foreground="{DynamicResource MutedBrush}"/>
+                <TextBlock x:Name="ZoomText" Text="100%" VerticalAlignment="Center" MinWidth="46" Foreground="{DynamicResource TextBrush}"/>
+                <Border Width="10"/>
+                <TextBlock Text="查找" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource MutedBrush}"/>
+                <TextBox Style="{StaticResource SearchTextBox}" x:Name="SearchBox" KeyDown="SearchBox_KeyDown"
+                         ToolTip="位号跳转，或网络名高亮（当前页）"/>
+                <Button Style="{StaticResource ViewerButton}" Content="定位" Click="SearchGo_Click"/>
+                <Button Style="{StaticResource ViewerButton}" Content="清除高亮" Click="ClearHighlight_Click"/>
+                <Button Style="{StaticResource ViewerButton}" x:Name="ExportPngButton" Content="导出PNG" Click="ExportPng_Click" ToolTip="把当前页面画布导出为 PNG 图片"/>
+            </WrapPanel>
+        </Border>
+        <StatusBar DockPanel.Dock="Bottom" Background="{DynamicResource ToolbarBrush}">
+            <StatusBarItem>
+                <TextBlock x:Name="StatusText" Text="就绪：点击“打开”选择 .dsn 文件" TextTrimming="CharacterEllipsis"
+                           ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+            </StatusBarItem>
+            <Separator/>
+            <StatusBarItem>
+                <TextBlock x:Name="PositionText" Text="X: - Y: -" MinWidth="150"/>
+            </StatusBarItem>
+            <Separator/>
+            <StatusBarItem>
+                <TextBlock x:Name="PageInfoText" Text="-"/>
+            </StatusBarItem>
+        </StatusBar>
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="228" MinWidth="150" MaxWidth="420"/>
+                <ColumnDefinition Width="6"/>
+                <ColumnDefinition Width="*" MinWidth="240"/>
+                <ColumnDefinition Width="6"/>
+                <ColumnDefinition Width="296" MinWidth="180" MaxWidth="480"/>
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                    BorderThickness="0,0,1,0">
+                <TabControl Background="Transparent" BorderThickness="0" Margin="2,0,2,4">
+                    <TabItem Header="项目">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Text="项目管理器" FontWeight="Bold" Margin="8,6,8,4"
+                                       Foreground="{DynamicResource TextBrush}"/>
+                            <TreeView x:Name="ProjectTree" Background="Transparent" BorderThickness="0"
+                                      SelectedItemChanged="ProjectTree_SelectionChanged" Margin="2,0,2,4"/>
+                        </DockPanel>
+                    </TabItem>
+                    <TabItem Header="网络">
+                        <DockPanel>
+                            <TextBox x:Name="NetFilterBox" DockPanel.Dock="Top" Margin="6,6,6,4" TextChanged="NetFilter_TextChanged"
+                                     ToolTip="按网络名过滤" Style="{StaticResource SearchTextBox}" Width="Auto"/>
+                            <WrapPanel DockPanel.Dock="Top" Margin="6,2,6,4">
+                                <CheckBox x:Name="NetOnlyPower" Content="电源" Checked="NetFilter_Changed" Unchecked="NetFilter_Changed"
+                                          Margin="0,0,10,0" VerticalAlignment="Center"/>
+                                <CheckBox x:Name="NetOnlyGround" Content="地" Checked="NetFilter_Changed" Unchecked="NetFilter_Changed"
+                                          VerticalAlignment="Center"/>
+                                <TextBlock x:Name="NetCountText" VerticalAlignment="Center" Margin="10,0,0,0"
+                                           Foreground="{DynamicResource MutedBrush}" FontSize="11"/>
+                            </WrapPanel>
+                            <DataGrid x:Name="NetsListGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                                      HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+                                      SelectionChanged="NetsListGrid_SelectionChanged" RowHeight="26">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="网络" Binding="{Binding DisplayName}" Width="*" MinWidth="90"/>
+                                    <DataGridTextColumn Header="引脚" Binding="{Binding PinCount}" Width="38"/>
+                                    <DataGridTextColumn Header="属性" Binding="{Binding PowerLabel}" Width="44"/>
+                                    <DataGridTextColumn Header="页" Binding="{Binding Page}" Width="30"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </DockPanel>
+                    </TabItem>
+                </TabControl>
+            </Border>
+            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="{DynamicResource BorderBrush}"/>
+            <Border Grid.Column="2" Background="#DDE3E8" ClipToBounds="True">
+                <Grid>
+                    <ScrollViewer x:Name="PageScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                                  PreviewMouseWheel="PageScroll_MouseWheel" Background="#DDE3E8">
+                        <Canvas x:Name="PageCanvas" Background="White" MouseMove="PageCanvas_MouseMove"
+                                MouseLeftButtonDown="PageCanvas_MouseLeftButtonDown" MouseLeave="PageCanvas_MouseLeave"/>
+                    </ScrollViewer>
+                    <Border x:Name="FallbackNotice" Background="#FFF7E6" BorderBrush="#F0C36D" BorderThickness="1"
+                            Padding="10,6" VerticalAlignment="Top" Margin="8,8,8,0" Visibility="Collapsed">
+                        <TextBlock Text="当前提取数据不含几何信息（旧版本提取）：仅显示器件位置示意。重新运行一次分析或打开即可获得完整导线/标注。"
+                                   TextWrapping="Wrap" Foreground="#8A6100" FontSize="12"/>
+                    </Border>
+                    <Border x:Name="SearchResultsPanel" VerticalAlignment="Bottom" Margin="8,0,8,8"
+                            Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                            BorderThickness="1" MaxHeight="200" Visibility="Collapsed">
+                        <DockPanel>
+                            <DockPanel DockPanel.Dock="Top" Margin="6,4,6,0">
+                                <Button x:Name="SearchResultsClose" DockPanel.Dock="Right" Content="×" FontSize="13" Padding="6,0"
+                                        Click="SearchResultsClose_Click" ToolTip="关闭结果面板"/>
+                                <TextBlock x:Name="SearchResultsHeader" Text="查找结果" FontWeight="Bold"
+                                           Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                            </DockPanel>
+                            <DataGrid x:Name="SearchResultsGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                                      HeadersVisibility="None" GridLinesVisibility="Horizontal" RowHeight="26"
+                                      MouseDoubleClick="SearchResultsGrid_MouseDoubleClick"
+                                      KeyDown="SearchResultsGrid_KeyDown">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Binding="{Binding KindText}" Width="46"/>
+                                    <DataGridTextColumn Binding="{Binding Name}" Width="110"/>
+                                    <DataGridTextColumn Binding="{Binding Detail}" Width="*"/>
+                                    <DataGridTextColumn Binding="{Binding Page}" Width="130"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </DockPanel>
+                    </Border>
+                    <Border x:Name="BusyOverlay" Background="#CCFFFFFF" Visibility="Collapsed">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <ProgressBar Width="240" Height="6" IsIndeterminate="True"/>
+                            <TextBlock x:Name="BusyText" Text="正在提取..." Margin="0,10,0,0" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </Border>
+            <GridSplitter Grid.Column="3" HorizontalAlignment="Stretch" Background="{DynamicResource BorderBrush}"/>
+            <Border Grid.Column="4" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                    BorderThickness="1,0,0,0">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" x:Name="PropertiesTitle" Text="属性（点击器件或导线）" FontWeight="Bold"
+                               Margin="10,8,10,4" Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap"/>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <StackPanel Margin="8,4,8,8">
+                            <ItemsControl x:Name="PropertyList" ItemsSource="{Binding}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,1">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="118"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{Binding Key}" TextTrimming="CharacterEllipsis"
+                                                       Foreground="{DynamicResource MutedBrush}" ToolTip="{Binding Key}" FontSize="11"/>
+                                            <TextBox Grid.Column="1" Text="{Binding Value, Mode=OneWay}" IsReadOnly="True"
+                                                     BorderThickness="0" Background="Transparent" TextWrapping="Wrap"
+                                                     Foreground="{DynamicResource TextBrush}" FontSize="11"
+                                                     ToolTip="{Binding Value}"/>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock x:Name="PartPinsHeader" Text="引脚" FontWeight="Bold" Margin="0,10,0,4"
+                                       Foreground="{DynamicResource TextBrush}" Visibility="Collapsed"/>
+                            <DataGrid x:Name="PartPinsGrid" AutoGenerateColumns="False" IsReadOnly="True" MinHeight="80"
+                                      Visibility="Collapsed" RowHeight="24" HeadersVisibility="Column"
+                                      MouseDoubleClick="PartPinsGrid_MouseDoubleClick">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Pin" Binding="{Binding Number}" Width="46"/>
+                                    <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="110"/>
+                                    <DataGridTextColumn Header="Type" Binding="{Binding TypeName}" Width="90"/>
+                                    <DataGridTextColumn Header="Net" Binding="{Binding NetName}" Width="130"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <TextBlock x:Name="NetMembersHeader" Text="网络成员" FontWeight="Bold" Margin="0,10,0,4"
+                                       Foreground="{DynamicResource TextBrush}" Visibility="Collapsed"/>
+                            <DataGrid x:Name="NetMembersGrid" AutoGenerateColumns="False" IsReadOnly="True" MinHeight="80"
+                                      Visibility="Collapsed" RowHeight="26" HeadersVisibility="Column"
+                                      MouseDoubleClick="NetMembersGrid_MouseDoubleClick"
+                                      ToolTip="双击成员行跳转到该器件所在页">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="RefDes" Binding="{Binding RefDes}" Width="76"/>
+                                    <DataGridTextColumn Header="Pin" Binding="{Binding PinNumber}" Width="52"/>
+                                    <DataGridTextColumn Header="Pin Name" Binding="{Binding PinName}" Width="100"/>
+                                    <DataGridTextColumn Header="Page" Binding="{Binding Page}" Width="100"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </StackPanel>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+        </Grid>
+    </DockPanel>
+</Window>

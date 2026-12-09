@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
 
 
@@ -11,7 +11,16 @@ class CamelModel(BaseModel):
         alias_generator=to_camel,
         populate_by_name=True,
         extra="ignore",
+        allow_inf_nan=False,
     )
+
+    @model_validator(mode="after")
+    def validate_schema(self):
+        if "schema_version" in type(self).model_fields:
+            expected = type(self).model_fields["schema_version"].default
+            if self.schema_version != expected:
+                raise ValueError(f"unsupported schemaVersion: {self.schema_version}")
+        return self
 
 
 class DesignSummary(CamelModel):
@@ -87,6 +96,7 @@ class NetModel(CamelModel):
     name: str = ""
     display_name: str = ""
     page: str = ""
+    pages: list[str] = Field(default_factory=list)
     is_power: bool = False
     is_ground: bool = False
     pin_count: int = 0
@@ -111,6 +121,7 @@ class SchematicAnnotation(CamelModel):
 
 
 class DesignModel(CamelModel):
+    extraction_errors: list[dict] = Field(default_factory=list)
     annotations: list[SchematicAnnotation] = Field(default_factory=list)
     source_kind: str = ""
     extraction_confidence: str = ""
@@ -145,6 +156,14 @@ class CheckFinding(CamelModel):
     pin_id: str | None = None
     page: str | None = None
 
+    @model_validator(mode="after")
+    def validate_enums(self):
+        if self.status not in {"Pass", "Fail", "Warning", "Review", "NotApplicable", "Unknown", "Manual"}:
+            raise ValueError("invalid finding status")
+        if self.severity not in {"Info", "Low", "Medium", "High", "Critical"}:
+            raise ValueError("invalid finding severity")
+        return self
+
 
 class IcPinRelation(CamelModel):
     pin_number: str = ""
@@ -178,6 +197,7 @@ class AnalysisResult(CamelModel):
 
 
 class FactPowerRail(CamelModel):
+    net_id: str = ""
     net: str = ""
     voltage: str = ""
     source_refs: list[str] = Field(default_factory=list)
@@ -189,6 +209,7 @@ class FactPowerRail(CamelModel):
 
 
 class FactComponent(CamelModel):
+    component_id: str = ""
     ref_des: str = ""
     value: str = ""
     part_number: str = ""
@@ -199,6 +220,7 @@ class FactComponent(CamelModel):
 
 
 class FactConnector(CamelModel):
+    component_id: str = ""
     ref_des: str = ""
     value: str = ""
     pin_count: int = 0
@@ -210,6 +232,7 @@ class FactConnector(CamelModel):
 
 
 class FactClock(CamelModel):
+    component_id: str = ""
     ref_des: str = ""
     value: str = ""
     kind: str = ""
@@ -220,6 +243,7 @@ class FactClock(CamelModel):
 
 
 class FactReset(CamelModel):
+    net_id: str = ""
     net: str = ""
     drivers: list[str] = Field(default_factory=list)
     receivers: list[str] = Field(default_factory=list)
@@ -231,6 +255,8 @@ class FactReset(CamelModel):
 
 
 class FactJtagPin(CamelModel):
+    component_id: str = ""
+    pin_id: str = ""
     ref_des: str = ""
     pin_number: str = ""
     pin_name: str = ""
@@ -240,6 +266,7 @@ class FactJtagPin(CamelModel):
 
 
 class FactTestPoint(CamelModel):
+    component_id: str = ""
     ref_des: str = ""
     net: str = ""
     near_ground_tp: str = ""
@@ -247,6 +274,8 @@ class FactTestPoint(CamelModel):
 
 
 class FactDiffPair(CamelModel):
+    positive_id: str = ""
+    negative_id: str = ""
     base: str = ""
     positive: str = ""
     negative: str = ""

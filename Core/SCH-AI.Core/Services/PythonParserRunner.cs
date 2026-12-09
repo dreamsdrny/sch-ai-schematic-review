@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text;
 using System.Text.Json;
 
 namespace SchAi.Core.Services;
@@ -77,55 +76,23 @@ public sealed class PythonParserRunner
         }
         startInfo.Environment["PYTHONIOENCODING"] = "utf-8";
 
-        using var process = new Process { StartInfo = startInfo };
-        var stdout = new StringBuilder();
-        var stderr = new StringBuilder();
-        process.OutputDataReceived += (_, e) =>
-        {
-            if (e.Data is not null)
-            {
-                stdout.AppendLine(e.Data);
-            }
-        };
-        process.ErrorDataReceived += (_, e) =>
-        {
-            if (e.Data is not null)
-            {
-                stderr.AppendLine(e.Data);
-            }
-        };
-
         try
         {
-            process.Start();
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(30, _options.TimeoutSeconds)));
-            try
-            {
-                await process.WaitForExitAsync(timeout.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                if (!process.HasExited)
-                {
-                    process.Kill(entireProcessTree: true);
-                }
-
-                result.Error = $"Python parser timed out after {_options.TimeoutSeconds} seconds.";
-            }
-
-            result.ExitCode = process.HasExited ? process.ExitCode : -1;
-            result.StdOut = stdout.ToString();
-            result.StdErr = stderr.ToString();
+            cancellationToken.ThrowIfCancellationRequested();
+            ProcessArtifacts.Prepare(outputDirectory, "design.json", "analysis.json");
+            var execution = await new ExternalProcessRunner().RunAsync(startInfo,
+                TimeSpan.FromSeconds(Math.Max(30, _options.TimeoutSeconds)), cancellationToken).ConfigureAwait(false);
+            result.ExitCode = execution.ExitCode;
+            result.StdOut = execution.StdOut;
+            result.StdErr = execution.StdErr;
+            result.Error = execution.Error;
+            DiagnosticLog.WriteProcess(Path.Combine(outputDirectory, "parser-process.log"), execution);
 
             var modelPath = Path.Combine(outputDirectory, "design.json");
             var analysisPath = Path.Combine(outputDirectory, "analysis.json");
             result.ModelPath = File.Exists(modelPath) ? modelPath : null;
             result.AnalysisPath = File.Exists(analysisPath) ? analysisPath : null;
-            result.Success = result.ExitCode == 0 &&
+            result.Success = execution.Success &&
                              result.ModelPath is not null &&
                              result.AnalysisPath is not null;
 
@@ -143,7 +110,9 @@ public sealed class PythonParserRunner
         }
         catch (Exception ex)
         {
+            result.Success = false;
             result.Error = ex.Message;
+            DiagnosticLog.Write("Python parser", ex);
         }
 
         return result;

@@ -102,6 +102,10 @@ def test_parse_helpers() -> None:
     assert parse_ohm("4K7") == 4700
     assert parse_ohm("0R") == 0
     assert parse_ohm("NC(10K)") is None
+    assert parse_ohm("10m") == .01
+    assert parse_ohm("10M") == 10_000_000
+    assert parse_ohm("R100") == .1
+    assert parse_ohm("1.2R3") is None
     data, freq, _ = parse_rate("CONN 40POS 16Gbps")
     assert data == 16000
     data, freq, _ = parse_rate("IC,FLASH,133MHZ")

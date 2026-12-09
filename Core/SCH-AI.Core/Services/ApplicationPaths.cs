@@ -27,11 +27,21 @@ public static class ApplicationPaths
 
     private static IEnumerable<string> AncestorDirectories()
     {
-        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
-        {
-            for (var current = new DirectoryInfo(start); current is not null; current = current.Parent)
-                if (visited.Add(current.FullName)) yield return current.FullName;
-        }
+        yield return AppContext.BaseDirectory;
+        var explicitRoot = Environment.GetEnvironmentVariable("SCHAI_SOURCE_ROOT");
+        if (!string.IsNullOrWhiteSpace(explicitRoot)) yield return Path.GetFullPath(explicitRoot);
+#if DEBUG
+        // Only a marked source tree is a development fallback. Never use CWD.
+        var sourceRoot = FindSourceRoot();
+        if (sourceRoot is not null) yield return sourceRoot;
+#endif
+    }
+
+    public static string? FindSourceRoot()
+    {
+        for (var current = new DirectoryInfo(AppContext.BaseDirectory); current is not null; current = current.Parent)
+            if (File.Exists(Path.Combine(current.FullName, "SCH-AI.slnx")) &&
+                File.Exists(Path.Combine(current.FullName, "Directory.Build.props"))) return current.FullName;
+        return null;
     }
 }

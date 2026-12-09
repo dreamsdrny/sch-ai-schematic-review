@@ -169,7 +169,7 @@ public sealed partial class ChecklistEvaluator
 
     private static void ApplyNetConnectivity(ChecklistResult result, AnalysisResult analysis)
     {
-        var findings = Findings(analysis, "NET-001", "NET-002", "DATA-006", "NET-003");
+        var findings = Findings(analysis, "NET-001", "NET-002", "DATA-006", "NET-003", "EXTRACT-001");
         if (findings.Count == 0)
         {
             result.Status = CheckStatus.Pass;

@@ -47,26 +47,19 @@ public sealed class PdfSchematicExtractor
         }
         info.Environment["PYTHONPATH"] = _options.ParserRoot;
         info.Environment["PYTHONIOENCODING"] = "utf-8";
-        using var process = new Process { StartInfo = info };
         try
         {
-            process.Start();
-            var stdout = process.StandardOutput.ReadToEndAsync();
-            var stderr = process.StandardError.ReadToEndAsync();
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(Math.Max(30, _options.TimeoutSeconds)));
-            try { await process.WaitForExitAsync(timeout.Token); }
-            catch (OperationCanceledException)
-            {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync(CancellationToken.None);
-                result.Error = cancellationToken.IsCancellationRequested ? "PDF 提取已取消。" : "PDF 提取超时，请拆分 PDF 或调整 TimeoutSeconds。";
-            }
-            result.StdOut = await stdout;
-            result.StdErr = await stderr;
-            result.ExitCode = process.ExitCode;
+            cancellationToken.ThrowIfCancellationRequested();
+            ProcessArtifacts.Prepare(directory, "summary.json");
+            var execution = await new ExternalProcessRunner().RunAsync(info,
+                TimeSpan.FromSeconds(Math.Max(30, _options.TimeoutSeconds)), cancellationToken).ConfigureAwait(false);
+            result.StdOut = execution.StdOut;
+            result.StdErr = execution.StdErr;
+            result.ExitCode = execution.ExitCode;
+            result.Error = execution.Error;
+            DiagnosticLog.WriteProcess(result.LogPath, execution);
             var summary = Path.Combine(directory, "summary.json");
-            result.Success = result.Error is null && process.ExitCode == 0 && File.Exists(summary);
+            result.Success = execution.Success && File.Exists(summary);
             if (result.Success)
             {
                 using var json = JsonDocument.Parse(await File.ReadAllTextAsync(summary, cancellationToken));
@@ -75,7 +68,7 @@ public sealed class PdfSchematicExtractor
             }
             else result.Error ??= string.IsNullOrWhiteSpace(result.StdErr) ? "PDF 提取失败，请看 process.log。" : result.StdErr.Trim();
         }
-        catch (Exception ex) { result.Error = ex.Message; }
+        catch (Exception ex) { result.Success = false; result.Error = ex.Message; DiagnosticLog.Write("PDF 提取", ex); }
         try { await File.WriteAllTextAsync(result.LogPath, $"ExitCode: {result.ExitCode}\nError: {result.Error}\nSTDOUT:\n{result.StdOut}\nSTDERR:\n{result.StdErr}"); }
         catch { /* Do not mask the extraction failure with a log failure. */ }
         return result;

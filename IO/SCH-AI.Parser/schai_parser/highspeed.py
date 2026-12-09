@@ -26,6 +26,7 @@ Extending the rules
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -45,6 +46,9 @@ from .models import (
 )
 from .normalizer import natural_key
 from .impedance import audit, parse_impedance, parse_signal_rate, _associated
+from .annotation_index import AnnotationIndex
+from .safe_regex import rule_search
+from .electrical import differential_pairs, diff_pair_of, is_power_name, is_ground_name
 
 # ---------------------------------------------------------------------------
 # Tunable thresholds and tables (edit here to re-tune the whole classifier)
@@ -119,16 +123,7 @@ def _looks_like_rail(name: str) -> bool:
 
     ``VDD_3V3`` -> rail, but ``MCU_PHY_RGMII_TXC_3V3`` -> not a rail.
     """
-    text = (name or "").strip()
-    if not text:
-        return True
-    tokens = [t for t in re.split(r"[/\-_.\s]+", text) if t]
-    if any(token.upper() in RAIL_TOKENS for token in tokens):
-        return True
-    if any(token.upper().startswith(RAIL_PREFIXES) for token in tokens):
-        return True
-    core = RAIL_SUFFIX_RE.sub("", text).strip("_-/ ")
-    return not core
+    return is_power_name(name) or is_ground_name(name)
 
 
 # ---------------------------------------------------------------------------
@@ -139,62 +134,30 @@ def parse_ohm(value: str) -> float | None:
     """Parse resistor notation such as ``0R`` / ``33R2`` / ``4K7`` / ``10K``."""
     if not value:
         return None
-    text = value.strip().upper().replace("OHM", "").replace("Ω", "").strip()
-    if not text or text.startswith("NC"):
+    text = re.sub(r"(?i)(ohms?|[ΩΩ])$", "", value.strip()).strip()
+    match = re.fullmatch(r"(\d+(?:\.\d+)?|)\s*([RrKkMmGg]?)(\d*)", text)
+    if not match:
         return None
-    try:
-        if re.fullmatch(r"\d+R\d+", text):
-            return float(text.replace("R", "."))
-        if re.fullmatch(r"\d+K\d+", text):
-            return float(text.replace("K", ".")) * 1_000.0
-        if re.fullmatch(r"\d+M\d+", text):
-            return float(text.replace("M", ".")) * 1_000_000.0
-        if text.endswith("K"):
-            return float(text[:-1]) * 1_000.0
-        if text.endswith("M"):
-            return float(text[:-1]) * 1_000_000.0
-        if text.endswith("R"):
-            text = text[:-1]
-        return float(text)
-    except ValueError:
+    number, unit, tail = match.groups()
+    if tail:
+        if not unit or "." in number:
+            return None
+        number = (number or "0") + "." + tail
+    if not number:
         return None
+    factor = {"": 1, "R": 1, "r": 1, "k": 1e3, "K": 1e3, "M": 1e6, "m": 1e-3, "G": 1e9, "g": 1e9}[unit]
+    result = float(number) * factor
+    return result if math.isfinite(result) and result >= 0 else None
 
 
 def parse_rate(text: str) -> tuple[float, float, str]:
     """Return ``(data_mbps, freq_mhz, raw)`` best-effort from free text."""
-    data = 0.0
-    freq = 0.0
-    raw = ""
-    for match in RATE_RE.finditer(text or ""):
-        value = float(match.group(1))
-        unit = match.group(2).lower()
-        if unit in ("gt/s", "gbps", "gbit"):
-            candidate = value * 1000.0
-            if candidate > data:
-                data, raw = candidate, match.group(0)
-        elif unit == "mbps":
-            if value > data:
-                data, raw = value, match.group(0)
-        elif unit == "kbps":
-            if value / 1000.0 > data:
-                data, raw = value / 1000.0, match.group(0)
-        elif unit == "ghz":
-            if value * 1000.0 > freq:
-                freq, raw = value * 1000.0, match.group(0)
-        elif unit == "mhz":
-            if value > freq:
-                freq, raw = value, match.group(0)
-    return data, freq, raw
+    data, freq = parse_signal_rate(text or '')
+    from .impedance import RATE_RE as RATE_PATTERN
+    raw = '; '.join(m.group(0) for m in RATE_PATTERN.finditer(text or ''))
+    return data or 0., freq or 0., raw
 
 
-def diff_pair_of(name: str) -> tuple[str, str] | None:
-    upper = (name or "").upper()
-    for positive, negative in DIFF_SUFFIXES:
-        if upper.endswith(positive.upper()):
-            return name[: -len(positive)], "+"
-        if upper.endswith(negative.upper()):
-            return name[: -len(negative)], "-"
-    return None
 
 
 def length_group_key(name: str) -> str:
@@ -346,18 +309,9 @@ def _collect_context(model: DesignModel, facts_like_protection: set[str]) -> Rul
     # differential pair membership.
     diff_net_ids: set[str] = set()
     diff_notes: dict[str, str] = {}
-    pair_groups: dict[str, dict[str, NetModel]] = defaultdict(dict)
-    for net in model.nets:
-        pair = diff_pair_of(net.display_name)
-        if pair is None:
-            continue
-        base, sign = pair
-        pair_groups[base][sign] = net
-    for base, members in pair_groups.items():
-        if "+" in members and "-" in members:
-            for net in members.values():
-                diff_net_ids.add(net.id)
-            diff_notes[members["+"].id] = base
+    for positive, negative in differential_pairs(model.nets):
+        diff_net_ids.update((positive.id, negative.id))
+        diff_notes[positive.id] = diff_pair_of(positive.display_name)[0]
 
     return RuleContext(
         net_by_id=net_by_id,
@@ -409,21 +363,21 @@ def _rule_cadence(ctx: RuleContext, net: NetModel, out: HighSpeedNet) -> None:
         out.target_impedance = impedance
         out.impedance_control = True
         out.source = property_source
-        out.confidence = _conf(out.confidence, "High")
+        out.confidence = _conf(out.confidence, 'Medium' if property_source == 'netmap' else 'High')
         out.matched_by.append(f"{property_source}:Impedance={impedance}")
         hits = True
     if net_class:
         out.signal_class = net_class
-        out.source = "cadence"
-        out.confidence = _conf(out.confidence, "High")
-        out.matched_by.append(f"cadence:NetClass={net_class}")
+        out.source = lowered.get('net class source', 'cadence')
+        out.confidence = _conf(out.confidence, 'Medium' if out.source == 'netmap' else 'High')
+        out.matched_by.append(f"{out.source}:NetClass={net_class}")
         hits = True
     if diff or lowered.get("differential impedance") or lowered.get("zdiff"):
         out.topology = "Differential"
         out.impedance_control = True
-        out.source = "cadence"
-        out.confidence = _conf(out.confidence, "High")
-        out.matched_by.append(f"cadence:DiffPair={diff or 'differential impedance property'}")
+        out.source = lowered.get('differential pair source', 'cadence')
+        out.confidence = _conf(out.confidence, 'Medium' if out.source == 'netmap' else 'High')
+        out.matched_by.append(f"{out.source}:DiffPair={diff or 'differential impedance property'}")
         hits = True
     if lowered.get("single ended impedance") or lowered.get("z0"):
         out.topology = "Single-ended"
@@ -672,18 +626,23 @@ def classify(model: DesignModel, impedance_rules: list[dict] | None = None, rule
     component_by_id = {c.id: c for c in model.components}
     protection_net_ids = _protection_net_ids(model, component_by_id)
     ctx = _collect_context(model, protection_net_ids)
+    annotations = AnnotationIndex(model)
 
     results: list[HighSpeedNet] = []
     for net in model.nets:
+        net.is_high_speed = False
+        net.signal_class = net.topology = net.target_impedance = net.length_match_group = ""
+        net.impedance_control = False
         if net.is_ground or _looks_like_rail(net.display_name):
             continue
         out = HighSpeedNet(net=net.display_name, net_id=net.id)
         for rule in sorted(RULES, key=lambda r: -r.priority):
             rule.apply(ctx, net, out)
 
-        annotation_kinds = {v.topology for a in model.annotations if _associated(a, net) and
-                            (not a.source.startswith("pdf") or a.human_reviewed)
-                            for v in parse_impedance(a.text, property_value=a.source == "pdf-reviewed" and bool(a.net_names), allow_bare=False) if v.topology}
+        note_ids = [i for i in annotations.notes(net.id) if not model.annotations[i].source.startswith("pdf") or model.annotations[i].human_reviewed]
+        parsed_notes = [v for i in note_ids for v in annotations.parsed[i][
+            model.annotations[i].source == "pdf-reviewed" and bool(model.annotations[i].net_names)]]
+        annotation_kinds = {v.topology for v in parsed_notes if v.topology}
         named_values = parse_impedance(net.display_name)
         annotation_kinds.update(v.topology for v in named_values if v.topology)
         if named_values:
@@ -699,15 +658,12 @@ def classify(model: DesignModel, impedance_rules: list[dict] | None = None, rule
             or (out.clock_mhz or 0) >= CLOCK_MHZ_THRESHOLD
             or out.signal_class.startswith("High-speed")
         )
-        has_annotation = bool(named_values) or any(_associated(a, net) and parse_impedance(a.text,
-                             property_value=a.source == "pdf-reviewed" and a.human_reviewed and bool(a.net_names), allow_bare=False) for a in model.annotations)
-        has_project_rule = any(re.search(r["netPattern"], net.display_name, re.I) and
+        has_annotation = bool(named_values or parsed_notes)
+        has_project_rule = any(rule_search(r["netPattern"], net.display_name) and
                                (not r.get("pages") or net.page in r["pages"]) for r in impedance_rules or [])
-        rate_notes = [a.text for a in model.annotations if _associated(a, net) and
-                      (not a.source.startswith("pdf") or a.human_reviewed)]
         rate_props = [v for k, v in net.properties.items() if k.lower().replace("_", " ") in
                       {"signal rate", "data rate", "design rate", "signal clock", "clock frequency"}]
-        annotated_rate = any(any(parse_signal_rate(text)) for text in [*rate_notes, *rate_props])
+        annotated_rate = any(any(annotations.rates[i]) for i in note_ids) or any(any(parse_signal_rate(text)) for text in rate_props)
         if not is_hs and not out.signal_class and not has_annotation and not has_project_rule and not annotated_rate:
             continue
         if has_annotation or has_project_rule:
@@ -716,20 +672,12 @@ def classify(model: DesignModel, impedance_rules: list[dict] | None = None, rule
 
         out.is_high_speed = is_hs or out.signal_class.startswith("Unclassified")
         out.endpoints = _endpoints(ctx, net)
-        out.pages = sorted({net.page} | {p.page for p in ctx.pins_by_net.get(net.id, []) if p.page})
+        out.pages = sorted(set(net.pages or [net.page]) | {p.page for p in ctx.pins_by_net.get(net.id, []) if p.page})
         out.topology = out.topology or "Single-ended"
         out.skew_spec = skew_spec_for(out.signal_class, out.topology)
         if out.impedance_control or out.topology == "Differential":
             out.length_match_group = length_group_key(net.display_name)
         out.evidence = "; ".join(out.matched_by)[:800]
-
-        # annotate the model so design.json carries the summary fields.
-        net.is_high_speed = out.is_high_speed
-        net.signal_class = out.signal_class
-        net.topology = out.topology
-        net.target_impedance = out.target_impedance
-        net.impedance_control = out.impedance_control
-        net.length_match_group = out.length_match_group
 
         results.append(out)
 
@@ -744,7 +692,7 @@ def classify(model: DesignModel, impedance_rules: list[dict] | None = None, rule
 
     summary = {
         "highSpeedCount": sum(1 for r in results if r.is_high_speed and not r.signal_class.startswith("Unclassified")),
-        "differentialPairCount": sum(1 for r in results if r.topology == "Differential") // 2,
+        "differentialPairCount": len(differential_pairs(model.nets)),
         "impedanceControlCount": sum(1 for r in results if r.impedance_control),
         "reviewCount": sum(1 for r in results if r.signal_class.startswith("Unclassified") or r.signal_class.endswith("(review)")),
         "totalCount": len(results),
@@ -760,7 +708,20 @@ def classify(model: DesignModel, impedance_rules: list[dict] | None = None, rule
         class_counts=dict(class_counts),
         nets=results,
     )
-    audit(model, report, impedance_rules)
+    audit(model, report, impedance_rules, annotations)
+    # Audit can promote a custom net based on explicit design rate annotations.
+    # Persist and count the final state, not the pre-audit classification.
+    report.summary["highSpeedCount"] = sum(
+        n.is_high_speed and not n.signal_class.startswith("Unclassified") for n in report.nets)
+    net_by_id = {n.id: n for n in model.nets}
+    for out in report.nets:
+        net = net_by_id[out.net_id]
+        net.is_high_speed = out.is_high_speed
+        net.signal_class = out.signal_class
+        net.topology = out.topology
+        net.target_impedance = out.target_impedance
+        net.impedance_control = out.impedance_control
+        net.length_match_group = out.length_match_group
     return report
 
 

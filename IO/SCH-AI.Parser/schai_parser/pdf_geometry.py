@@ -63,6 +63,8 @@ def connected_segments(lines: list[Segment], junctions: list[tuple[float, float]
     Spatial indexing bounds pair comparisons. Raster crossings remain pending until
     a human accepts the detected junction; the extraction stage calls this without dots.
     """
+    if not math.isfinite(tolerance) or tolerance <= 0:
+        raise ValueError("连接容差必须为正有限数。")
     if len(lines) > 25000:
         raise ValueError("PDF 单页线段超过 25000，请裁剪有效电路区域后重试。")
     bins: dict[tuple[int, int], list[int]] = defaultdict(list)
@@ -71,13 +73,19 @@ def connected_segments(lines: list[Segment], junctions: list[tuple[float, float]
     endpoint_bins: dict[tuple[int, int], list[int]] = defaultdict(list)
     for index, line in enumerate(lines):
         for point in (line.a, line.b):
-            endpoint_bins[(round(point[0] / tolerance), round(point[1] / tolerance))].append(index)
+            cell = (math.floor(point[0] / tolerance), math.floor(point[1] / tolerance))
+            endpoint_bins[cell].append(index)
     split_crossings = []
-    for indexes in endpoint_bins.values():
+    budget = 0
+    for (x, y), local_indexes in endpoint_bins.items():
+        indexes = {i for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+                   for i in endpoint_bins.get((x + dx, y + dy), [])}
         if len(set(indexes)) < 4:
             continue
-        points = [p for i in set(indexes) for p in (lines[i].a, lines[i].b)]
+        points = [p for i in set(local_indexes) for p in (lines[i].a, lines[i].b)]
         for point in points:
+            budget += len(indexes)
+            if budget > 2_000_000: raise ValueError('几何比较预算超限，请裁剪密集图纸。')
             rays = set()
             for i in set(indexes):
                 for near, far in ((lines[i].a, lines[i].b), (lines[i].b, lines[i].a)):
@@ -88,10 +96,16 @@ def connected_segments(lines: list[Segment], junctions: list[tuple[float, float]
     for i, line in enumerate(lines):
         low_x, high_x = sorted((line.a[0], line.b[0]))
         low_y, high_y = sorted((line.a[1], line.b[1]))
+        cell_count = (math.floor((high_x + tolerance) / 32) - math.floor((low_x - tolerance) / 32) + 1) * (math.floor((high_y + tolerance) / 32) - math.floor((low_y - tolerance) / 32) + 1)
+        budget += cell_count
+        if cell_count > 4096 or budget > 2_000_000:
+            raise ValueError('线段网格/比较预算超限，请拆分或裁剪图纸。')
         cells = [(x, y) for x in range(math.floor((low_x - tolerance) / 32), math.floor((high_x + tolerance) / 32) + 1)
                  for y in range(math.floor((low_y - tolerance) / 32), math.floor((high_y + tolerance) / 32) + 1)]
         neighbors = {j for cell in cells for j in bins[cell]}
         for j in neighbors:
+            budget += 1 + len(split_crossings) + len(junctions)
+            if budget > 2_000_000: raise ValueError('几何比较预算超限，请裁剪密集图纸。')
             other = lines[j]
             contact = any(point_distance(p, other) <= tolerance for p in (line.a, line.b)) or any(
                 point_distance(p, line) <= tolerance for p in (other.a, other.b))
@@ -116,16 +130,42 @@ def connected_segments(lines: list[Segment], junctions: list[tuple[float, float]
     return [union.find(i) for i in range(len(lines))], sorted(crossings)
 
 
+class SegmentIndex:
+    def __init__(self, lines: list[Segment], cell_size: float = 32):
+        self.cell_size = cell_size
+        self.bins = defaultdict(set)
+        self.global_lines = set()
+        for i, line in enumerate(lines):
+            x0, x1 = sorted((math.floor(line.a[0] / cell_size), math.floor(line.b[0] / cell_size)))
+            y0, y1 = sorted((math.floor(line.a[1] / cell_size), math.floor(line.b[1] / cell_size)))
+            if (x1 - x0 + 1) * (y1 - y0 + 1) > 4096:
+                self.global_lines.add(i)
+                continue
+            for x in range(x0, x1 + 1):
+                for y in range(y0, y1 + 1):
+                    self.bins[(x, y)].add(i)
+
+    def nearby(self, point, distance):
+        result = set(self.global_lines)
+        for x in range(math.floor((point[0] - distance) / self.cell_size), math.floor((point[0] + distance) / self.cell_size) + 1):
+            for y in range(math.floor((point[1] - distance) / self.cell_size), math.floor((point[1] + distance) / self.cell_size) + 1):
+                result.update(self.bins.get((x, y), ()))
+        return result
+
+
 def nearest_segment(point: tuple[float, float], lines: list[Segment], distance: float,
-                    roots: list[int] | None = None) -> int | None:
+                    roots: list[int] | None = None, index: SegmentIndex | None = None) -> int | None:
     if not lines:
         return None
-    ranked = sorted((point_distance(point, line), i) for i, line in enumerate(lines))
-    if ranked[0][0] > distance:
+    candidates = index.nearby(point, distance + .25) if index else range(len(lines))
+    ranked = [(point_distance(point, lines[i]), i) for i in candidates]
+    if not ranked:
+        return None
+    best = min(ranked)
+    if best[0] > distance:
         return None
     # A label/pin close to different crossing wires is ambiguous, never pick arbitrarily.
-    if len(ranked) > 1 and abs(ranked[1][0] - ranked[0][0]) < .25:
-        distinct = roots is None or roots[ranked[0][1]] != roots[ranked[1][1]]
-        if distinct:
+    for d, i in ranked:
+        if i != best[1] and d - best[0] < .25 and (roots is None or roots[i] != roots[best[1]]):
             return None
-    return ranked[0][1]
+    return best[1]

@@ -14,6 +14,7 @@ public sealed class ChecklistItem
     public string GradeLabel => IsMandatory ? "规定" :
         Grade.Contains("Recommend", StringComparison.OrdinalIgnoreCase) || Grade.Contains("推荐") ? "推荐" :
         Grade.Contains("Remind", StringComparison.OrdinalIgnoreCase) || Grade.Contains("提示") ? "提示" : Grade.Trim();
+    [System.Text.Json.Serialization.JsonIgnore]
     public bool IsMandatory => Grade.Contains("Mandatory", StringComparison.OrdinalIgnoreCase) ||
                                Grade.Contains("规定", StringComparison.OrdinalIgnoreCase);
 }

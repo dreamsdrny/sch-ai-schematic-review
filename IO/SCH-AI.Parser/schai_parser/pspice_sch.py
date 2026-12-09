@@ -8,12 +8,9 @@ import traceback
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+from .electrical import POWER_RE, GROUND_RE, is_reference
+from .pdf_geometry import Segment, SegmentIndex, point_distance
 
-POWER_RE = re.compile(
-    r"(VCC|VDD|VSS|GND|VBAT|VDDA|VDDIO|VIN|PWR|POWER|AGND|DGND|PGND|VDD|VEE|3V3|5V0?|1V8|12V|24V)",
-    re.IGNORECASE,
-)
-GROUND_RE = re.compile(r"(GND|VSS|AGND|DGND|PGND|EARTH)", re.IGNORECASE)
 IC_REF_RE = re.compile(r"^(U|IC|SOC|MCU|DSP|FPGA|CPU|ASIC)", re.IGNORECASE)
 NATURAL_RE = re.compile(r"(\d+)")
 
@@ -42,10 +39,12 @@ PIN_TYPE_MAP = {
 class UnionFind:
     def __init__(self) -> None:
         self.parent: dict[str, str] = {}
+        self.rank: dict[str, int] = {}
 
     def add(self, value: str) -> None:
         if value not in self.parent:
             self.parent[value] = value
+            self.rank[value] = 0
 
     def find(self, value: str) -> str:
         self.add(value)
@@ -62,7 +61,11 @@ class UnionFind:
         left_root = self.find(left)
         right_root = self.find(right)
         if left_root != right_root:
+            if self.rank[left_root] < self.rank[right_root]:
+                left_root, right_root = right_root, left_root
             self.parent[right_root] = left_root
+            if self.rank[left_root] == self.rank[right_root]:
+                self.rank[left_root] += 1
 
 
 def natural_key(value: str) -> list[object]:
@@ -81,7 +84,7 @@ def split_sections(lines: list[str]) -> dict[str, list[str]]:
     for raw in lines:
         line = raw.rstrip("\r\n")
         if line.startswith("@"):
-            current = line.strip()
+            current = line.strip().lower()
             continue
         if current is not None:
             sections[current].append(line)
@@ -209,14 +212,18 @@ def parse_junctions(lines: list[str]) -> list[dict]:
 
 def parse_sch(input_path: Path, output_dir: Path, name: str | None = None) -> dict:
     data = input_path.read_bytes()
+    if len(data) > 64 * 1024 * 1024 or b"\x00" in data:
+        raise ValueError("PSpice 输入不是可接受的文本文件（最大 64MiB）。")
     text = ""
-    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
+    for encoding in ("utf-8-sig", "gb18030", "cp1252"):
         try:
             text = data.decode(encoding)
             break
         except UnicodeDecodeError:
             continue
     lines = text.splitlines()
+    if not lines or not re.match(r"^\*version\s+\d", lines[0], re.I):
+        raise ValueError("不是受支持的 PSpice .sch：缺少 *version 文件头。")
     sections = split_sections(lines)
 
     parts = parse_parts(sections.get("@parts", []))
@@ -228,6 +235,12 @@ def parse_sch(input_path: Path, output_dir: Path, name: str | None = None) -> di
     union_find = UnionFind()
     pin_nodes: dict[tuple[str, str], str] = {}
     part_by_id = {part["id"]: part for part in parts}
+    if len(part_by_id) != len(parts):
+        raise ValueError("PSpice part ID 重复，不能安全关联引脚。")
+    pin_names_by_part = defaultdict(set)
+    for junction in junctions:
+        for part_id, pin_name in junction["pins"]:
+            pin_names_by_part[part_id].add(pin_name)
 
     for part in parts:
         if part["name"].lower() == "titleblk":
@@ -237,13 +250,10 @@ def parse_sch(input_path: Path, output_dir: Path, name: str | None = None) -> di
             continue
         part["ref_des"] = ref_des
 
-        for junction in junctions:
-            for part_id, pin_name in junction["pins"]:
-                if part_id != part["id"]:
-                    continue
-                node = f"p:{part_id}:{pin_name}"
-                pin_nodes.setdefault((part_id, pin_name), node)
-                union_find.add(node)
+        for pin_name in pin_names_by_part[part["id"]]:
+            node = f"p:{part['id']}:{pin_name}"
+            pin_nodes[(part["id"], pin_name)] = node
+            union_find.add(node)
 
     for wire_id, x1, y1, x2, y2, _segment_id in segments:
         wire_node = f"w:{wire_id}"
@@ -252,10 +262,24 @@ def parse_sch(input_path: Path, output_dir: Path, name: str | None = None) -> di
         union_find.union(wire_node, point_a)
         union_find.union(wire_node, point_b)
         union_find.union(point_a, point_b)
+    geometry = [Segment((x1, y1), (x2, y2)) for _, x1, y1, x2, y2, _ in segments]
+    geometry_index = SegmentIndex(geometry)
+    checks = 0
+    def attach_point(x, y):
+        nonlocal checks
+        point = (x, y)
+        for index in geometry_index.nearby(point, 0):
+            checks += 1
+            if checks > 2_000_000: raise ValueError('PSpice 几何查询预算超限。')
+            if point_distance(point, geometry[index]) < 1e-8:
+                union_find.union(f'pt:{x}:{y}', f'w:{segments[index][0]}')
+    for _, x1, y1, x2, y2, _ in segments:
+        attach_point(x1, y1); attach_point(x2, y2)
 
     for port_id, port in ports.items():
         port_node = f"port:{port_id}"
         point_node = f"pt:{port['x']}:{port['y']}"
+        attach_point(port['x'], port['y'])
         union_find.union(port_node, point_node)
         if port["label"]:
             union_find.union(port_node, f"label:{port['label']}")
@@ -263,6 +287,7 @@ def parse_sch(input_path: Path, output_dir: Path, name: str | None = None) -> di
     for index, junction in enumerate(junctions):
         point_node = f"pt:{junction['x']}:{junction['y']}"
         union_find.add(point_node)
+        attach_point(junction['x'], junction['y'])
 
         for part_id, pin_name in junction["pins"]:
             part = part_by_id.get(part_id)
@@ -303,6 +328,11 @@ def parse_sch(input_path: Path, output_dir: Path, name: str | None = None) -> di
     for root, group in groups.items():
         if not group["pins"]:
             continue
+        # An isolated symbol pin is not a connected net merely because it has a node.
+        if len(group['pins']) == 1 and not group['wires'] and not group['labels']:
+            continue
+        if len(group['labels']) > 1:
+            raise ValueError('同一 PSpice 网络存在冲突网名: ' + ', '.join(sorted(group['labels'])))
 
         labels = sorted(group["labels"], key=natural_key)
         if labels:
@@ -335,6 +365,7 @@ def parse_sch(input_path: Path, output_dir: Path, name: str | None = None) -> di
             members.append(
                 {
                     "componentKey": f"{page_name}|{part['ref_des']}|{part['ref_des']}",
+                    "sourcePartId": part_id,
                     "refDes": part["ref_des"],
                     "pinNumber": pin_name,
                     "pinName": pin_name,
@@ -389,15 +420,12 @@ def parse_sch(input_path: Path, output_dir: Path, name: str | None = None) -> di
         used_component_keys.add(component_key)
         component_key_by_part_id[part["id"]] = component_key
 
-        part_pins = sorted(
-            [pin for (part_id, pin) in pin_nodes if part_id == part["id"]],
-            key=natural_key,
-        )
+        part_pins = sorted(pin_names_by_part[part["id"]], key=natural_key)
         attributes = part["attrs"]
         part_type = attributes.get("PART") or part["name"]
         footprint = attributes.get("PKGTYPE", "")
         value = attributes.get("VALUE") or attributes.get("DC") or attributes.get("AC") or part["name"]
-        is_ic = len(part_pins) >= 8 and bool(IC_REF_RE.search(ref_des))
+        is_ic = bool(IC_REF_RE.search(ref_des))
         rotation = {"h": 0, "v": 90, "d": 180}.get(part["orient"].lower(), 0)
 
         components.append(
@@ -424,7 +452,7 @@ def parse_sch(input_path: Path, output_dir: Path, name: str | None = None) -> di
         )
 
         for pin_index, pin_name in enumerate(part_pins):
-            pin_type_code = 7 if (POWER_RE.search(pin_name or "") or GROUND_RE.search(pin_name or "")) else 4
+            pin_type_code = 7 if (POWER_RE.search(pin_name or "") or GROUND_RE.search(pin_name or "")) else 4 if not is_ic else 0
             net_key = net_key_by_pin.get((part["id"], pin_name), "")
             net_name = net_name_by_pin.get((part["id"], pin_name), "")
             pins.append(
@@ -446,13 +474,7 @@ def parse_sch(input_path: Path, output_dir: Path, name: str | None = None) -> di
 
     for net in nets:
         for member in net["members"]:
-            key = (member["componentKey"].split("|")[1], member["pinNumber"])
-            # componentKey is page|refdes|refdes; look up by refdes through part ids
-            for part_id, part in part_by_id.items():
-                if part.get("ref_des") == member["refDes"]:
-                    key = (part_id, member["pinNumber"])
-                    break
-            member["componentKey"] = component_key_by_part_id.get(key[0], member["componentKey"])
+            member["componentKey"] = component_key_by_part_id[member.pop("sourcePartId")]
 
     pages = [
         {
@@ -487,7 +509,8 @@ def parse_sch(input_path: Path, output_dir: Path, name: str | None = None) -> di
     write_jsonl(output_dir / "components.jsonl", components)
     write_jsonl(output_dir / "pins.jsonl", pins)
     write_jsonl(output_dir / "nets.jsonl", nets)
-    write_jsonl(output_dir / "errors.jsonl", [])
+    write_jsonl(output_dir / "errors.jsonl", [{'kind': 'pin-coverage', 'severity': 'Low',
+        'message': 'PSpice 未提供完整符号库：仅提取声明的引脚；未声明引脚不能证明已连接。'}])
 
     return {
         "name": design_payload["name"],

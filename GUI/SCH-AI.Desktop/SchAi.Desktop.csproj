@@ -12,9 +12,15 @@
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>SchAi.Desktop</RootNamespace>
+    <ApplicationIcon>Assets\Qiao_Sch.ico</ApplicationIcon>
+    <Version>0.5.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
+    <Content Include="Assets\Qiao_Sch.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
     <Content Include="..\..\Data\Templates\Checklist\*.xlsx">
       <Link>Data\Templates\Checklist\%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

@@ -65,7 +65,8 @@ public sealed class ChecklistFormatTests
             if (outputExtension == ".xls")
             {
                 using var stream = File.OpenRead(output);
-                using var actual = new HSSFWorkbook(stream);
+                var actual = new HSSFWorkbook(stream);
+                using var lifetime = new WorkbookLifetime(actual);
                 Assert.Equal("项目名称", actual.GetSheet("check list").GetRow(0).GetCell(2).StringCellValue);
             }
         }
@@ -84,5 +85,24 @@ public sealed class ChecklistFormatTests
         using var book = new XLWorkbook();
         book.AddWorksheet("Sheet1");
         Assert.Throws<NotSupportedException>(() => ChecklistWorkbook.Save(book, "example.csv"));
+    }
+
+    [Fact]
+    public void FailedLegacySavePreservesExistingOutput()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "schai-atomic-report-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var output = Path.Combine(directory, "report.xls");
+            var original = new byte[] { 1, 2, 3, 4 };
+            File.WriteAllBytes(output, original);
+            using var workbook = new XLWorkbook();
+            workbook.AddWorksheet("too many rows").Cell(65537, 1).Value = "limit";
+            Assert.Throws<InvalidDataException>(() => ChecklistWorkbook.Save(workbook, output));
+            Assert.Equal(original, File.ReadAllBytes(output));
+            Assert.Single(Directory.GetFiles(directory));
+        }
+        finally { Directory.Delete(directory, true); }
     }
 }

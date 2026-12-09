@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import pytest
 from pathlib import Path
 
 from schai_parser.analysis import analyze
@@ -183,3 +184,14 @@ def test_normalize_and_analyze(tmp_path: Path) -> None:
     power_pin = next(pin for pin in analysis.ic_relations[0].pins if pin.pin_name == "VDD")
     assert "C1" in power_pin.decoupling_capacitors
     assert any(finding.rule_id == "NET-001" for finding in analysis.findings)
+
+
+def test_bom_json_and_bad_jsonl_has_filename_and_line(tmp_path):
+    from schai_parser.normalizer import read_json, read_jsonl
+    path = tmp_path / "design.json"
+    path.write_text('{"name":"BOM"}', encoding="utf-8-sig")
+    assert read_json(path)["name"] == "BOM"
+    rows = tmp_path / "pins.jsonl"
+    rows.write_text('{}\ninvalid\n', encoding="utf-8-sig")
+    with pytest.raises(ValueError, match=r"pins.jsonl: line 2"):
+        read_jsonl(rows)
