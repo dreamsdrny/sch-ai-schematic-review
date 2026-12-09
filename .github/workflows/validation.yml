@@ -45,8 +45,16 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet build GUI/SCH-AI.Desktop/SchAi.Desktop.csproj -c Release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          dotnet run --project scripts/AppearanceTests/SchAi.AppearanceTests.csproj -- artifacts/appearance
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # 外观测试需要交互式桌面；GitHub 托管 Runner 无桌面会话时跳过
+          $hosted = $env:RUNNER_ENVIRONMENT -eq 'github-hosted'
+          $interactive = [Environment]::UserInteractive -and ((Get-Process -Id $PID).SessionId -ne 0)
+          if ($hosted -or -not $interactive) {
+            Write-Host 'Skipping appearance GUI tests: no interactive desktop session.'
+          }
+          else {
+            dotnet run --project scripts/AppearanceTests/SchAi.AppearanceTests.csproj -- artifacts/appearance
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Python tests and benchmark
         shell: pwsh
         run: |
