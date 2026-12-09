@@ -33,3 +33,6 @@ if (Test-Path (Join-Path $root "docs\界面语言主题与背景.md")) {
 if (Test-Path (Join-Path $root "docs\加固7-12与性能验证.md")) {
     Copy-Item (Join-Path $root "docs\加固7-12与性能验证.md") (Join-Path $Output "加固7-12与性能验证.md")
 }
+if (Test-Path (Join-Path $root "docs\架构总览.md")) {
+    Copy-Item (Join-Path $root "docs\架构总览.md") (Join-Path $Output "架构总览.md")
+}

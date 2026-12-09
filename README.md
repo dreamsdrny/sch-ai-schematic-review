@@ -13,6 +13,7 @@
 - GUI 默认窗口不超过屏幕工作区面积的一半，支持最小化/最大化、调整大小及 80%～125% 内容缩放。
 - 代码按功能整理：`GUI/` 界面、`Application/` 编排、`IO/` 提取/解析/报告、`Data/` 存储与资料、`Core/` 模型、`Engine/` 规则、`Tests/` 测试。
 - 开发与使用：[docs/开发文档.md](docs/开发文档.md)。
+- 代码与架构梳理：[docs/架构总览.md](docs/架构总览.md)。
 - 上传要求（只上传代码，构建产物/设计数据/凭据不入库）：[docs/上传文件要求.md](docs/上传文件要求.md)；提交前运行 `powershell -ExecutionPolicy Bypass -File scripts/verify-upload.ps1`。
 - 发布：`powershell -ExecutionPolicy Bypass -File scripts/publish.ps1 -Output dist/新版本目录`。
 - GUI 验证：`powershell -ExecutionPolicy Bypass -File scripts/test-gui.ps1`。

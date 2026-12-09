@@ -62,7 +62,8 @@ htmlcov/
 
 # --- 设计输入、样例与受版权保护的检查表模板（业务数据，不入库）-------------
 circuit schematic/
-Checklist/
+# 根目录的检查表模板目录（带前导 / 只匹配仓库根，避免忽略源码里的 Checklist/ 目录）
+/Checklist/
 Data/Samples/
 Data/Templates/Checklist/*.xlsx
 *.xlsx
