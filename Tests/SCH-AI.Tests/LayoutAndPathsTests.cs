@@ -22,6 +22,7 @@ public sealed class LayoutAndPathsTests
     }
 
     [Fact]
+    [Trait("Category", "RequiresChecklistTemplate")]
     public void FunctionalResourcePathsResolveAfterReorganization()
     {
         Assert.True(File.Exists(ApplicationPaths.FindChecklistTemplate(ChecklistProfiles.RevA13FileName)));

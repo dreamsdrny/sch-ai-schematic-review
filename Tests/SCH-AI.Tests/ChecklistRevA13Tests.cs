@@ -5,6 +5,7 @@ using SchAi.Reports.Checklist;
 
 namespace SchAi.Tests;
 
+[Trait("Category", "RequiresChecklistTemplate")]
 public sealed class ChecklistRevA13Tests
 {
     internal static string TemplatePath(string name = ChecklistProfiles.RevA13FileName)

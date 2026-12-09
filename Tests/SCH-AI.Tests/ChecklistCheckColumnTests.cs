@@ -63,6 +63,7 @@ public sealed class ChecklistCheckColumnTests
     }
 
     [Fact]
+    [Trait("Category", "RequiresChecklistTemplate")]
     public void ExistingLegacyPass_ProducesCheckOkWithoutChangingEngineRules()
     {
         var root = Path.Combine(Path.GetTempPath(), "schai-legacy-check-" + Guid.NewGuid().ToString("N"));

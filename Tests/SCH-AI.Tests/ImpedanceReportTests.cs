@@ -10,6 +10,7 @@ public sealed class ImpedanceReportTests
     [Theory]
     [InlineData(".xlsx")]
     [InlineData(".xls")]
+    [Trait("Category", "RequiresChecklistTemplate")]
     public void Report_ExportsAnnotationRequirementConditionsAndUnassignedNotes(string extension)
     {
         var root = Path.Combine(Path.GetTempPath(), "schai-impedance-" + Guid.NewGuid().ToString("N"));

@@ -35,6 +35,7 @@ public sealed class ReportReliabilityTests
     }
 
     [Fact]
+    [Trait("Category", "RequiresChecklistTemplate")]
     public async Task ReExportLeavesOriginalRunJsonUntouchedAndCreatesIndependentRecord()
     {
         var directory = Path.Combine(Path.GetTempPath(), "schai-report-" + Guid.NewGuid().ToString("N"));

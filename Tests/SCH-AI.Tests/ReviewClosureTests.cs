@@ -102,6 +102,7 @@ public sealed class ReviewClosureTests
     }
 
     [Fact]
+    [Trait("Category", "RequiresChecklistTemplate")]
     public void MachineNotesAreReplacedAsBlocksAndHumanNotesRemain()
     {
         var root = Path.Combine(Path.GetTempPath(), "schai-notes-" + Guid.NewGuid().ToString("N"));

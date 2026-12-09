@@ -145,6 +145,7 @@ public sealed class FactsAndReportTests
     }
 
     [Fact]
+    [Trait("Category", "RequiresChecklistTemplate")]
     public void ReportWriter_FillsHeaderAndAddsFactsSheet()
     {
         var templatePath = FindTemplate();

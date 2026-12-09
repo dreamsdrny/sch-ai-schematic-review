@@ -27,10 +27,21 @@ jobs:
           $python = (Resolve-Path .venv/Scripts/python.exe).Path
           "SCHAI_PYTHON=$python" >> $env:GITHUB_ENV
           "SCHAI_SOURCE_ROOT=$env:GITHUB_WORKSPACE" >> $env:GITHUB_ENV
+      - name: Checklist templates (local-only assets)
+        shell: pwsh
+        run: |
+          $present = @(Get-ChildItem 'Data/Templates/Checklist' -Filter '*.xlsx' -ErrorAction SilentlyContinue).Count -gt 0
+          "SCHAI_CHECKLIST_TEMPLATES=$([int]$present)" >> $env:GITHUB_ENV
+          Write-Host "Checklist templates present: $present"
       - name: C# tests and desktop build (sequential)
         shell: pwsh
         run: |
-          dotnet test Tests/SCH-AI.Tests/SchAi.Tests.csproj --logger trx --results-directory artifacts/tests
+          $testArgs = @('test', 'Tests/SCH-AI.Tests/SchAi.Tests.csproj', '--logger', 'trx', '--results-directory', 'artifacts/tests')
+          if ($env:SCHAI_CHECKLIST_TEMPLATES -ne '1') {
+            $testArgs += @('--filter', 'Category!=RequiresChecklistTemplate')
+            Write-Host 'Skipping tests that need local-only checklist templates (code-only repository).'
+          }
+          dotnet @testArgs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet build GUI/SCH-AI.Desktop/SchAi.Desktop.csproj -c Release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

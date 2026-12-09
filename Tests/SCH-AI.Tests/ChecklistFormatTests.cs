@@ -14,6 +14,7 @@ public sealed class ChecklistFormatTests
     [InlineData(".xls", ".xls")]
     [InlineData(".xlsx", ".xls")]
     [InlineData(".xltx", ".xlsx")]
+    [Trait("Category", "RequiresChecklistTemplate")]
     public void TemplateFormats_ReadAndFillAll102Items(string inputExtension, string outputExtension)
     {
         var dir = Path.Combine(Path.GetTempPath(), "schai-formats-" + Guid.NewGuid().ToString("N"));

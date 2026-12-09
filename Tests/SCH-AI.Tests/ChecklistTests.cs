@@ -84,6 +84,7 @@ public sealed class ChecklistTests
     }
 
     [Fact]
+    [Trait("Category", "RequiresChecklistTemplate")]
     public void TemplateReader_ReadsAllItemsFromRepositoryTemplate()
     {
         var template = FindTemplate();
